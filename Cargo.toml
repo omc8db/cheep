@@ -1,0 +1,17 @@
+[package]
+name = "cheep"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = "0.8"
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "signal"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
