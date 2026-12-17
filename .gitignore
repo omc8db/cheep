@@ -1,4 +1,5 @@
 /target/
+/uploads/
 *.db
 *.db-shm
 *.db-wal

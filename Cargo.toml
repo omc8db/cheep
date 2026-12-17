@@ -4,11 +4,21 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ammonia = "4"
+argon2 = "0.6"
 axum = "0.8"
+axum-extra = { version = "0.10", features = ["multipart"] }
+chrono = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+mime_guess = "2"
+rand = "0.9"
+regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "signal"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "signal", "fs"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+pulldown-cmark = "0.13"
 
 [profile.release]
 lto = true

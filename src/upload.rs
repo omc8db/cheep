@@ -1,0 +1,141 @@
+use std::{
+    fs,
+    path::{Component, Path},
+};
+
+use axum::{
+    extract::{Path as AxumPath, State},
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
+};
+use image::{ImageFormat, ImageReader};
+
+use crate::{AppError, AppState, db::Attachment};
+
+pub struct IncomingUpload {
+    pub bytes: Vec<u8>,
+    pub original_name: String,
+    pub content_type: String,
+}
+
+fn safe_name(name: &str) -> String {
+    let mut output = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+            output.push(character);
+        } else {
+            output.push('_');
+        }
+    }
+    if output.is_empty() {
+        "upload".into()
+    } else {
+        output
+    }
+}
+
+pub fn save_profile_picture(
+    uploads_dir: &Path,
+    user_id: i64,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let image = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| "invalid image".to_owned())?
+        .decode()
+        .map_err(|_| "invalid image".to_owned())?;
+    let thumbnail = image.thumbnail(256, 256).to_rgb8();
+    let directory = uploads_dir.join("profiles");
+    fs::create_dir_all(&directory).map_err(|_| "could not create upload directory".to_owned())?;
+    let filename = format!("{user_id}.jpg");
+    thumbnail
+        .save_with_format(directory.join(&filename), ImageFormat::Jpeg)
+        .map_err(|_| "could not save profile picture".to_owned())?;
+    Ok(format!("profiles/{filename}"))
+}
+
+pub fn save_uploads(
+    uploads_dir: &Path,
+    message_id: i64,
+    uploads: &[IncomingUpload],
+) -> Result<Vec<Attachment>, String> {
+    let directory = uploads_dir.join(message_id.to_string());
+    fs::create_dir_all(&directory).map_err(|_| "could not create upload directory".to_owned())?;
+
+    let mut attachments = Vec::with_capacity(uploads.len());
+    for upload in uploads {
+        let original_name = Path::new(&upload.original_name)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("upload");
+        let stored_name = format!(
+            "{:032x}-{}",
+            rand::random::<u128>(),
+            safe_name(original_name)
+        );
+        fs::write(directory.join(&stored_name), &upload.bytes)
+            .map_err(|_| "could not save upload".to_owned())?;
+        attachments.push(Attachment {
+            filename: stored_name,
+            original_name: original_name.to_owned(),
+            content_type: upload.content_type.clone(),
+        });
+    }
+    Ok(attachments)
+}
+
+pub fn delete_uploads(uploads_dir: &Path, message_id: i64) {
+    let _ = fs::remove_dir_all(uploads_dir.join(message_id.to_string()));
+}
+
+pub async fn serve(
+    State(state): State<AppState>,
+    AxumPath(path): AxumPath<String>,
+) -> Result<Response, AppError> {
+    let relative = Path::new(&path);
+    if relative
+        .components()
+        .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(AppError::not_found());
+    }
+
+    let file_path = state.upload_dir.join(relative);
+    let bytes = tokio::fs::read(&file_path).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AppError::not_found()
+        } else {
+            AppError::internal("could not read upload")
+        }
+    })?;
+    let content_type = mime_guess::from_path(&file_path)
+        .first_or_octet_stream()
+        .to_string();
+    let disposition = if content_type.starts_with("image/") || content_type.starts_with("video/") {
+        "inline"
+    } else {
+        "attachment"
+    };
+    let filename = relative
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("upload");
+    let content_disposition = format!("{disposition}; filename=\"{filename}\"");
+
+    let mut response = bytes.into_response();
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .map_err(|_| AppError::internal("invalid upload type"))?,
+    );
+    response.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_str(&content_disposition)
+            .map_err(|_| AppError::internal("invalid upload name"))?,
+    );
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
+}
