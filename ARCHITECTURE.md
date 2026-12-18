@@ -9,6 +9,7 @@
 - SQLite settings that reduce writes and SD-card wear
 
 The server embeds HTMX, the HTMX SSE extension, CSS, and license text.
+HTML templates and frontend scripts live in `src/templates` and are embedded at build time.
 Passwords use randomly salted Argon2. Sessions and account data use SQLite.
 Login failures are limited to five per email per five minutes in memory; new
 accounts await admin approval, announced by System messages in General.

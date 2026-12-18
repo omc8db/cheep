@@ -1,0 +1,3 @@
+<main>{header}<section class="panel"><h2>Edit message</h2><form action="/messages/{id}" method="post"
+hx-post="/messages/{id}" hx-swap="none" hx-on::after-request="window.location.href='/threads/{thread_id}?message={id}'">
+<textarea name="message" required maxlength="4096">{content}</textarea><button>Save</button></form></section></main>

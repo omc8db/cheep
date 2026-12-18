@@ -1,0 +1,6 @@
+<article class="message" id="message-{id}" style="view-transition-name:message-{id}">
+<div class="author"><strong>{author}</strong></div>
+<form action="/messages/{id}" method="post" hx-post="/messages/{id}" hx-swap="none">
+<textarea name="message" required maxlength="4096">{content}</textarea>
+<button>Save</button><button type="button"
+onclick="window.location.reload()">Cancel</button></form></article>

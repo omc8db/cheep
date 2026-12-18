@@ -1,0 +1,5 @@
+<div class="quick-search-wrap"><form class="quick-search" action="/search" method="get" hx-get="/search/results"
+hx-trigger="input changed delay:300ms, change changed delay:300ms" hx-target="#quick-results" hx-sync="closest form:replace">
+<input name="q" placeholder="Quick search" autocomplete="off">
+<input type="hidden" name="mode" value="regex"><input type="hidden" name="preset" value="30days">
+</form><div id="quick-results" class="search-results"></div></div>

@@ -1,0 +1,87 @@
+
+const emojiCatalog=JSON.parse(document.getElementById('emoji-catalog')?.textContent||'[]');
+const recentReactions=JSON.parse(localStorage.getItem('cheep-reactions')||'[]');
+function renderReactionChoices(popup,filter=''){
+  const options=popup.querySelector('.reaction-options');
+  options.replaceChildren();
+  const term=filter.toLowerCase();
+  const recent=new Set(recentReactions);
+  const shown=emojiCatalog
+    .filter(e=>e.name.toLowerCase().includes(term)||e.unicode?.includes(term))
+    .sort((a,b)=>Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
+  for(const emoji of shown.slice(0,100)){
+    const button=document.createElement('button');
+    button.type='button';button.className='reaction-choice';button.dataset.emojiId=emoji.id;
+    if(emoji.unicode){button.append(document.createTextNode(emoji.unicode+' '));}
+    else if(emoji.filename){
+      const image=document.createElement('img');
+      image.src='/uploads/reactions/'+emoji.filename;image.alt='';
+      button.append(image);
+    }
+    button.append(document.createTextNode(emoji.name));
+    options.append(button);
+  }
+}
+document.addEventListener('toggle',event=>{
+  if(event.target.matches('.reaction-picker')&&event.target.open){
+    const popup=event.target.querySelector('.reaction-popup');
+    renderReactionChoices(popup);
+    const rect=event.target.querySelector('summary').getBoundingClientRect();
+    popup.style.left=Math.max(8,Math.min(rect.left,innerWidth-popup.offsetWidth-8))+'px';
+    popup.style.top=(rect.bottom+4)+'px';
+    popup.style.right='auto';
+    popup.style.inset='auto';
+    popup.style.margin='0';
+    popup.showPopover();
+    popup.querySelector('input').focus();
+  }
+},true);
+document.addEventListener('input',event=>{
+  if(event.target.matches('.reaction-popup input')){
+    renderReactionChoices(event.target.closest('.reaction-popup'),event.target.value);
+  }
+});
+document.addEventListener('click',async event=>{
+  const reaction=event.target.closest('.reaction[data-emoji-id]');
+  if(reaction && !event.target.closest('.reactor-popup')){
+    const id=Number(reaction.dataset.emojiId);
+    const body=new URLSearchParams({emoji_id:String(id)});
+    await fetch('/messages/'+reaction.dataset.messageId+'/react',{
+      method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
+    });
+    document.addEventListener('click',event=>{
+      const button=event.target.closest('.thread-fold');
+      if(!button)return;
+      const row=button.closest('.thread-row');
+      const depth=Number(row.dataset.depth);
+      const folded=button.dataset.folded==='true';
+      let next=row.nextElementSibling;
+      while(next && Number(next.dataset.depth)>depth){
+        next.hidden=!folded;
+        next=next.nextElementSibling;
+      }
+      button.dataset.folded=folded?'false':'true';
+      button.textContent=folded?'▾':'▸';
+    });
+    reaction.classList.remove('bump');
+    void reaction.offsetWidth;
+    reaction.classList.add('bump');
+    return;
+  }
+  const choice=event.target.closest('.reaction-choice');
+  if(!choice)return;
+  const picker=choice.closest('.reaction-picker');
+  const id=Number(choice.dataset.emojiId);
+  const body=new URLSearchParams({emoji_id:String(id)});
+  const response=await fetch('/messages/'+picker.dataset.messageId+'/react',{
+    method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
+  });
+  if(response.ok){
+    const updated=[id,...recentReactions.filter(x=>x!==id)].slice(0,12);
+    recentReactions.splice(0,recentReactions.length,...updated);
+    localStorage.setItem('cheep-reactions',JSON.stringify(updated));
+    const popup=picker.querySelector('.reaction-popup');
+    if(popup.matches(':popover-open')) popup.hidePopover();
+    picker.removeAttribute('open');
+  }
+});

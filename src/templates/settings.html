@@ -1,0 +1,6 @@
+<main>{header}<section class="panel"><h2>Profile</h2>{error}{picture}<form action="/settings/profile" method="post" enctype="multipart/form-data"><input name="name" required maxlength="100" value="{name}"><input name="picture" type="file" accept="image/*"><button>Save profile</button></form>
+<h2>Change password</h2><form action="/settings/password" method="post">
+<label>Current password<input name="current_password" type="password" required></label>
+<label>New password<input name="new_password" type="password" required minlength="8" maxlength="128"></label>
+<label>Confirm new password<input name="password_confirm" type="password" required minlength="8" maxlength="128"></label>
+<button>Change password</button></form></section></main>
