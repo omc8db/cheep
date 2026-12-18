@@ -69,3 +69,10 @@ server after startup; the database remains at `cheep.sqlite3`.
 ```sh
 cargo test
 ```
+
+## Is this vibecoded?
+
+Yes! Extremely cheaply! My budget was two whole dollars.
+
+If you go in with two dollars and no supervision your results
+may vary.

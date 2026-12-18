@@ -1,5 +1,5 @@
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::HeaderMap,
     response::{Html, IntoResponse, Redirect, Response},
 };
@@ -74,5 +74,21 @@ pub async fn upload(
         db::create_custom_emoji(db, &name_owned, &filename)
     })
     .await?;
+    Ok(Redirect::to("/reactions").into_response())
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(emoji_id): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(_) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let filename = db_call(&state, move |db| db::delete_custom_emoji(db, emoji_id)).await?;
+    if let Some(filename) = filename {
+        let path = state.upload_dir.join("reactions").join(filename);
+        let _ = tokio::fs::remove_file(path).await;
+    }
     Ok(Redirect::to("/reactions").into_response())
 }

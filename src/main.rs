@@ -44,7 +44,7 @@ pub struct AppState {
 #[derive(Clone)]
 pub struct LiveMessage {
     pub thread_id: i64,
-    pub event: &'static str,
+    pub event: String,
     pub data: String,
 }
 
@@ -207,6 +207,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/users/{id}/kick", post(admin::kick))
         .route("/users/{id}/role", post(admin::set_role))
         .route("/reactions", get(reactions::page).post(reactions::upload))
+        .route("/reactions/{id}/delete", post(reactions::delete))
         .route("/threads", post(chat::create_thread))
         .route("/threads/{id}", get(chat::thread_page))
         .route(
@@ -219,6 +220,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/messages/{id}/delete", post(chat::delete_message))
         .route("/messages/{id}/react", post(chat::react))
         .route("/threads/{id}/mute", post(chat::toggle_mute))
+        .route("/threads/{id}/archive", post(chat::toggle_archive))
         .route("/threads/read", post(chat::mark_all_read))
         .route("/search", get(search::search))
         .route("/search/results", get(search::search_results))
@@ -276,5 +278,13 @@ mod tests {
             html::escape_html("<b>&\"'>"),
             "&lt;b&gt;&amp;&quot;&#x27;&gt;"
         );
+    }
+
+    #[test]
+    fn reaction_json_deserializes() {
+        let json = r#"[{"emoji_id":951,"name":"rocket","unicode":"🚀","filename":null,"count":1,"reactors":[{"name":"Admin Sparrow","picture":"https://i.pravatar.cc/128?img=1"}],"mine":true}]"#;
+        let reactions: Vec<db::Reaction> = serde_json::from_str(json).unwrap();
+        assert!(reactions[0].mine);
+        assert_eq!(reactions[0].reactors[0].name, "Admin Sparrow");
     }
 }

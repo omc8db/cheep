@@ -20,6 +20,8 @@ pub struct Thread {
     pub unread: bool,
     pub muted: bool,
     pub tagged: bool,
+    pub archived: bool,
+    pub last_message_id: i64,
 }
 
 #[derive(Clone)]
@@ -57,7 +59,15 @@ pub struct Reaction {
     pub unicode: Option<String>,
     pub filename: Option<String>,
     pub count: i64,
-    pub reactors: Vec<String>,
+    pub reactors: Vec<Reactor>,
+    #[serde(default)]
+    pub mine: bool,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Reactor {
+    pub name: String,
+    pub picture: Option<String>,
 }
 
 pub fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
@@ -125,7 +135,8 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
         CREATE TABLE IF NOT EXISTS threads (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
-            parent_id INTEGER REFERENCES threads(id) ON DELETE SET NULL
+            parent_id INTEGER REFERENCES threads(id) ON DELETE SET NULL,
+            archived INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS emojis (
@@ -173,10 +184,10 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
         ",
     )?;
 
-    migrate_legacy_threads(&db)?;
     migrate_legacy_messages(&db)?;
     migrate_legacy_users(&db)?;
     migrate_legacy_last_seen(&db)?;
+    migrate_legacy_threads(&db)?;
     db.execute_batch(
         "
         CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
@@ -306,6 +317,12 @@ fn migrate_legacy_threads(db: &Connection) -> rusqlite::Result<()> {
     if !columns.iter().any(|name| name == "last_message_id") {
         db.execute(
             "ALTER TABLE threads ADD COLUMN last_message_id INTEGER REFERENCES messages(id)",
+            [],
+        )?;
+    }
+    if !columns.iter().any(|name| name == "archived") {
+        db.execute(
+            "ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
@@ -441,7 +458,9 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
                     SELECT tagged FROM last_seen
                     WHERE last_seen.user_id = ?1
                       AND last_seen.thread_id = threads.id
-                ), 0)
+                ), 0),
+                threads.archived,
+                COALESCE(threads.last_message_id, 0)
          FROM threads
          ORDER BY threads.id",
     )?;
@@ -453,6 +472,8 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
             muted: row.get(3)?,
             unread: row.get(4)?,
             tagged: row.get(5)?,
+            archived: row.get(6)?,
+            last_message_id: row.get(7)?,
         })
     })?;
     let threads = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -493,7 +514,8 @@ fn order_threads(threads: Vec<Thread>) -> Vec<Thread> {
 
 pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<Thread>> {
     db.query_row(
-        "SELECT id, name, parent_id, 0, 0, 0 FROM threads WHERE id = ?1",
+        "SELECT id, name, parent_id, 0, 0, 0, archived, COALESCE(last_message_id, 0)
+         FROM threads WHERE id = ?1",
         [thread_id],
         |row| {
             Ok(Thread {
@@ -503,6 +525,8 @@ pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<T
                 unread: row.get(3)?,
                 muted: row.get(4)?,
                 tagged: row.get(5)?,
+                archived: row.get(6)?,
+                last_message_id: row.get(7)?,
             })
         },
     )
@@ -519,6 +543,7 @@ pub fn create_thread(db: &Connection, name: &str, parent_id: Option<i64>) -> rus
 
 pub fn load_messages(
     db: &Connection,
+    user_id: i64,
     thread_id: i64,
     before: Option<i64>,
     limit: i64,
@@ -535,12 +560,21 @@ pub fn load_messages(
                         'filename', emojis.filename,
                         'count', reaction_counts.count,
                         'reactors', (
-                            SELECT json_group_array(users.name)
+                            SELECT json_group_array(json_object(
+                                'name', users.name,
+                                'picture', users.picture
+                            ))
                             FROM reactions AS reactor_reactions
                             JOIN users ON users.id = reactor_reactions.user_id
                             WHERE reactor_reactions.message_id = messages.id
                               AND reactor_reactions.emoji_id = reaction_counts.emoji_id
-                        )
+                        ),
+                        'mine', CASE WHEN EXISTS(
+                            SELECT 1 FROM reactions AS mine_reactions
+                            WHERE mine_reactions.message_id = messages.id
+                              AND mine_reactions.emoji_id = reaction_counts.emoji_id
+                              AND mine_reactions.user_id = ?4
+                        ) THEN json('true') ELSE json('false') END
                     ))
                     FROM (
                         SELECT emoji_id, COUNT(*) AS count
@@ -557,7 +591,7 @@ pub fn load_messages(
          ORDER BY messages.id DESC
          LIMIT ?3",
     )?;
-    let rows = statement.query_map(params![thread_id, before, limit], |row| {
+    let rows = statement.query_map(params![thread_id, before, limit, user_id], |row| {
         let attachments: String = row.get(6)?;
         let reactions: String = row.get(7)?;
         Ok(Message {
@@ -578,6 +612,7 @@ pub fn load_messages(
 
 pub fn load_messages_before(
     db: &Connection,
+    user_id: i64,
     thread_id: i64,
     before: i64,
     limit: i64,
@@ -594,12 +629,21 @@ pub fn load_messages_before(
                         'filename', emojis.filename,
                         'count', reaction_counts.count,
                         'reactors', (
-                            SELECT json_group_array(users.name)
+                            SELECT json_group_array(json_object(
+                                'name', users.name,
+                                'picture', users.picture
+                            ))
                             FROM reactions AS reactor_reactions
                             JOIN users ON users.id = reactor_reactions.user_id
                             WHERE reactor_reactions.message_id = messages.id
                               AND reactor_reactions.emoji_id = reaction_counts.emoji_id
-                        )
+                        ),
+                        'mine', CASE WHEN EXISTS(
+                            SELECT 1 FROM reactions AS mine_reactions
+                            WHERE mine_reactions.message_id = messages.id
+                              AND mine_reactions.emoji_id = reaction_counts.emoji_id
+                              AND mine_reactions.user_id = ?4
+                        ) THEN json('true') ELSE json('false') END
                     ))
                     FROM (
                         SELECT emoji_id, COUNT(*) AS count
@@ -615,7 +659,7 @@ pub fn load_messages_before(
          ORDER BY messages.id DESC
          LIMIT ?3",
     )?;
-    let rows = statement.query_map(params![thread_id, before, limit], |row| {
+    let rows = statement.query_map(params![thread_id, before, limit, user_id], |row| {
         let attachments: String = row.get(6)?;
         let reactions: String = row.get(7)?;
         Ok(Message {
@@ -634,7 +678,11 @@ pub fn load_messages_before(
     Ok(messages)
 }
 
-pub fn load_message(db: &Connection, message_id: i64) -> rusqlite::Result<Option<Message>> {
+pub fn load_message(
+    db: &Connection,
+    user_id: i64,
+    message_id: i64,
+) -> rusqlite::Result<Option<Message>> {
     db.query_row(
         "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
                 users.picture,
@@ -647,12 +695,21 @@ pub fn load_message(db: &Connection, message_id: i64) -> rusqlite::Result<Option
                         'filename', emojis.filename,
                         'count', reaction_counts.count,
                         'reactors', (
-                            SELECT json_group_array(users.name)
+                            SELECT json_group_array(json_object(
+                                'name', users.name,
+                                'picture', users.picture
+                            ))
                             FROM reactions AS reactor_reactions
                             JOIN users ON users.id = reactor_reactions.user_id
                             WHERE reactor_reactions.message_id = messages.id
                               AND reactor_reactions.emoji_id = reaction_counts.emoji_id
-                        )
+                        ),
+                        'mine', CASE WHEN EXISTS(
+                            SELECT 1 FROM reactions AS mine_reactions
+                            WHERE mine_reactions.message_id = messages.id
+                              AND mine_reactions.emoji_id = reaction_counts.emoji_id
+                              AND mine_reactions.user_id = ?2
+                        ) THEN json('true') ELSE json('false') END
                     ))
                     FROM (
                         SELECT emoji_id, COUNT(*) AS count
@@ -665,7 +722,7 @@ pub fn load_message(db: &Connection, message_id: i64) -> rusqlite::Result<Option
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.id = ?1",
-        [message_id],
+        params![message_id, user_id],
         |row| {
             let attachments: String = row.get(6)?;
             let reactions: String = row.get(7)?;
@@ -833,11 +890,25 @@ pub fn toggle_mute(db: &Connection, user_id: i64, thread_id: i64) -> rusqlite::R
     if deleted == 1 {
         return Ok(false);
     }
+
     db.execute(
         "INSERT INTO mutes (user_id, thread_id) VALUES (?1, ?2)",
         params![user_id, thread_id],
     )?;
     Ok(true)
+}
+
+pub fn toggle_archive(db: &Connection, thread_id: i64) -> rusqlite::Result<bool> {
+    let archived = db.query_row(
+        "SELECT archived FROM threads WHERE id = ?1",
+        [thread_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    db.execute(
+        "UPDATE threads SET archived = ?1 WHERE id = ?2",
+        params![!archived, thread_id],
+    )?;
+    Ok(!archived)
 }
 
 pub fn load_users(db: &Connection) -> rusqlite::Result<Vec<User>> {
@@ -930,18 +1001,40 @@ pub fn create_custom_emoji(db: &Connection, name: &str, filename: &str) -> rusql
     Ok(db.last_insert_rowid())
 }
 
-pub fn add_reaction(
+pub fn toggle_reaction(
     db: &Connection,
     message_id: i64,
     user_id: i64,
     emoji_id: i64,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
+    let deleted = db.execute(
+        "DELETE FROM reactions
+         WHERE message_id = ?1 AND user_id = ?2 AND emoji_id = ?3",
+        params![message_id, user_id, emoji_id],
+    )?;
+    if deleted == 1 {
+        return Ok(false);
+    }
     db.execute(
-        "INSERT OR IGNORE INTO reactions (message_id, user_id, emoji_id)
+        "INSERT INTO reactions (message_id, user_id, emoji_id)
          VALUES (?1, ?2, ?3)",
         params![message_id, user_id, emoji_id],
     )?;
-    Ok(())
+    Ok(true)
+}
+
+pub fn delete_custom_emoji(db: &Connection, emoji_id: i64) -> rusqlite::Result<Option<String>> {
+    let filename = db
+        .query_row(
+            "SELECT filename FROM emojis WHERE id = ?1 AND filename IS NOT NULL",
+            [emoji_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if filename.is_some() {
+        db.execute("DELETE FROM emojis WHERE id = ?1", [emoji_id])?;
+    }
+    Ok(filename)
 }
 
 pub fn load_reaction_leaderboard(db: &Connection) -> rusqlite::Result<Vec<(Emoji, i64)>> {

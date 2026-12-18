@@ -23,7 +23,8 @@ header nav { margin-left: auto; display: flex; gap: .65rem; align-items: center;
 #quick-results:empty { display: none; }
 header img, .author img { width: 1.65rem; height: 1.65rem; border-radius: 50%; object-fit: cover; }
 .header-profile { margin-left: auto; position: relative; }
-.header-profile summary { list-style: none; cursor: pointer; }
+.header-profile summary { display:flex; align-items:center; gap:.35rem;
+  list-style:none; cursor:pointer; }
 .header-profile summary img { width: 2.2rem; height: 2.2rem; }
 .header-profile nav { position: absolute; right: 0; top: 2.4rem; z-index: 30;
   display: grid; min-width: 10rem; padding: .45rem; background: #fff;
@@ -33,18 +34,27 @@ header img, .author img { width: 1.65rem; height: 1.65rem; border-radius: 50%; o
 .layout { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .65rem;
   height: calc(100vh - 3.8rem); }
 .sidebar, .chat, .panel { background: #fff; padding: .75rem; border-radius: .35rem; }
-.sidebar { overflow-y: auto; }
+.sidebar { display: flex; flex-direction: column; overflow: hidden; }
+#thread-list { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.thread-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.sidebar-bottom { flex: none; padding-top: .45rem; }
+.archived-section { margin-top: .45rem; }
+.archived-section summary { cursor: pointer; padding: .35rem 0; }
 .chat { display: flex; flex-direction: column; min-height: 0; }
 .chat h2 { margin: 0 0 .45rem; }
 #messages { flex: 1; min-height: 0; overflow-y: auto; }
 .sidebar h2 { margin: 0 0 .35rem; font-size: 1rem; }
 .thread-row { display: flex; align-items: center; position: relative; }
-.thread-row>a { flex: 1; padding: .25rem .15rem; text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
+.thread-row>a { flex:1; width:100%; padding:.25rem .15rem; text-decoration:none;
+  overflow:hidden; text-overflow:ellipsis; }
+.username { border: 0; background: transparent; padding: 0; font-weight: bold; color: inherit; }
 .thread-row.unread>a { font-weight: 700; }
 .thread-row.muted>a { opacity: .55; }
 .thread-row.current>a { color: #111; }
 .thread-row details { position: relative; }
-.thread-actions { display: flex; align-items: center; opacity: 0; transition: opacity .15s ease; }
+.thread-actions { position:absolute; right:.15rem; display:flex; align-items:center;
+  padding:.1rem; border-radius:.25rem; background:#000b; opacity:0;
+  transition:opacity .15s ease; z-index:2; }
 .thread-row:hover .thread-actions, .thread-actions:focus-within { opacity: 1; }
 .thread-actions form { display: block; }
 .thread-actions button { border: 0; background: transparent; padding: .2rem .35rem; }
@@ -65,6 +75,11 @@ button { cursor: pointer; }
 .auth { max-width: 28rem; margin: 3rem auto; }
 .auth-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
 .message { position: relative; padding: .38rem 0; }
+.message { display:grid; grid-template-columns:3.2rem minmax(0,1fr); gap:.55rem; }
+.message-avatar { grid-column:1; grid-row:1; }
+.message-avatar img { width:3rem; height:3rem; border-radius:50%; object-fit:cover; }
+.message-main { grid-column:2; min-width:0; }
+.message:hover { z-index:50; }
 .message.target { background: #fff4b8; outline: 2px solid #d3a400; }
 .author { display: flex; align-items: center; gap: .35rem; font-size: .82rem; }
 .author time { color: #777; }
@@ -96,20 +111,24 @@ button { cursor: pointer; }
 .reaction-choice img { width: 1.25rem; height: 1.25rem; object-fit: contain; }
 .reaction { position: relative; }
 .reaction:hover .reactor-popup, .reaction:focus-within .reactor-popup { display: block; }
-.reactor-popup { display: none; position: absolute; z-index: 40; left: 0; top: 1.5rem;
+.reactor-popup { display: none; position: absolute; z-index: 70; left: 0; bottom: 1.5rem;
   min-width: 8rem; padding: .35rem; background: #fff; border: 1px solid #bbb;
   border-radius: .35rem; box-shadow: 0 .25rem .75rem #0004; }
+.reactor { display:flex; align-items:center; gap:.35rem; padding:.15rem 0; }
+.reactor-avatar { width:1.35rem; height:1.35rem; border-radius:50%; object-fit:cover; }
+.reaction.mine { background:#d8efff; border-color:#075c88; color:#075c88; }
 .tag-pip { display: inline-block; width: .45rem; height: .45rem; margin-right: .35rem;
   border-radius: 50%; background: #d40000; }
 .tagged-mention { color: #d40000; font-weight: 700; }
 .reactions { display: flex; gap: .25rem; margin-top: .2rem; }
 .reaction { border: 1px solid #bbb; border-radius: 1rem; padding: .1rem .4rem; background: transparent; }
 .reaction img { width: 1.1rem; height: 1.1rem; vertical-align: middle; }
-.composer { position: relative; margin-top: .55rem; display: grid;
+.composer { position:relative; width:100%; margin-top:.55rem; display:grid;
   grid-template-columns: 3.45rem minmax(0,1fr); align-items: end; }
 .composer-picture { width: 3rem; height: 3rem; object-fit: cover; border-radius: 50%;
   align-self: end; margin-right: .45rem; }
-.composer textarea { width: 100%; min-height: 2.45rem; max-height: 10rem; padding: .55rem 5.4rem .55rem .55rem; line-height: 1.25; }
+.composer textarea { grid-column:2; width:100%; min-height:2.45rem; max-height:10rem;
+  padding:.55rem 5.4rem .55rem .55rem; line-height:1.25; }
 .composer .overlay { position: absolute; right: .35rem; bottom: .35rem; display: flex; gap: .25rem; }
 .composer .overlay button, .composer .overlay label { padding: .25rem .45rem; cursor: pointer; }
 .composer .overlay input { display: none; }
@@ -128,6 +147,11 @@ button { cursor: pointer; }
 .custom-emoji-grid article { display: grid; justify-items: center; padding: .45rem;
   border: 1px solid #bbb; border-radius: .35rem; }
 .custom-emoji-grid img { width: 3rem; height: 3rem; object-fit: contain; }
+.custom-emoji-grid form { display:block; }
+.settings-panel { max-width:42rem; margin:0 auto; }
+.settings-panel form { max-width:32rem; }
+.settings-panel label { display:grid; gap:.25rem; }
+.settings-panel input, .settings-panel button { width:100%; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes slide-up { from { opacity: 0; transform: translateY(.7rem); } to { opacity: 1; transform: translateY(0); } }
 @keyframes slide-in-bottom { from { opacity: 0; transform: translateY(2rem); } to { opacity: 1; transform: translateY(0); } }
@@ -192,14 +216,6 @@ window.addEventListener('beforeunload',()=>{
   for(const source of activeEventSources){source.close();}
   activeEventSources.clear();
 });
-document.addEventListener('htmx:sseOpen',e=>{
-  const source=e.detail?.source;
-  source?.addEventListener('replace-message',event=>{
-    const update=JSON.parse(event.data);
-    const target=document.getElementById('message-'+update.id);
-    if(target){htmx.swap(target,update.html,{swapStyle:'outerHTML',transition:true});}
-  });
-});
 </script>
 <script>
 const emojiCatalog=JSON.parse(document.getElementById('emoji-catalog')?.textContent||'[]');
@@ -243,6 +259,15 @@ document.addEventListener('input',event=>{
   }
 });
 document.addEventListener('click',async event=>{
+  const reaction=event.target.closest('.reaction[data-emoji-id]');
+  if(reaction && !event.target.closest('.reactor-popup')){
+    const id=Number(reaction.dataset.emojiId);
+    const body=new URLSearchParams({emoji_id:String(id)});
+    await fetch('/messages/'+reaction.dataset.messageId+'/react',{
+      method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
+    });
+    return;
+  }
   const choice=event.target.closest('.reaction-choice');
   if(!choice)return;
   const picker=choice.closest('.reaction-picker');
@@ -279,12 +304,13 @@ fn header(user: &User) -> String {
         .map(|p| format!(r#"<img src="{}" alt="">"#, escape_html(&picture_url(p))))
         .unwrap_or_default();
     format!(
-        r#"<header><h1><a href="/threads/1">cheep</a></h1>
-{quick}<nav><a href="/search">Search</a>{users}</nav>
-<details class="header-profile"><summary title="Account">{picture}</summary>
+        r#"<header><a href="/threads/1"><h1>cheep 🐤</h1></a>
+{quick}<nav><a href="/search">Advanced Search</a>{users}</nav>
+<details class="header-profile"><summary title="Account">{picture}<span>{name}</span></summary>
 <nav><a href="/settings">Settings</a><a href="/reactions">Custom reacts</a>
 <form action="/logout" method="post"><button>Log out</button></form></nav></details></header>"#,
         quick = quick_search(),
+        name = escape_html(&user.name),
         users = if user.role == "admin" {
             r#"<a href="/users">Users</a>"#
         } else {
@@ -324,8 +350,14 @@ pub fn render_register(error: Option<&str>) -> String {
 }
 
 pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
-    let mut output = String::new();
-    for thread in threads {
+    let mut active = String::new();
+    let mut archived = threads
+        .iter()
+        .filter(|thread| thread.archived)
+        .collect::<Vec<_>>();
+    archived.sort_by_key(|thread| std::cmp::Reverse(thread.last_message_id));
+
+    for thread in threads.iter().filter(|thread| !thread.archived) {
         let mut depth = 0;
         let mut parent = thread.parent_id;
         while let Some(id) = parent {
@@ -343,10 +375,11 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
         } else {
             ""
         };
-        output.push_str(&format!(
+        active.push_str(&format!(
             r#"<div class="thread-row {} {} {}" style="padding-left:{}rem">
 <a href="/threads/{id}">{tagged}{name}</a><span class="thread-actions">
 <form action="/threads/{id}/mute" method="post"><button title="{mute_title}">{mute_icon}</button></form>
+<form action="/threads/{id}/archive" method="post"><button title="Archive thread">▾</button></form>
 <details><summary title="Create child thread">+</summary>
 <form action="/threads" method="post"><input name="name" required maxlength="100" placeholder="Thread name">
 <input type="hidden" name="parent" value="{id}"><button>Create thread</button></form></details></span></div>"#,
@@ -362,7 +395,24 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
             tagged = tagged
         ));
     }
-    output
+    let mut archived_output = String::new();
+    for thread in archived {
+        archived_output.push_str(&format!(
+            r#"<div class="thread-row {}"><a href="/threads/{id}">{name}</a>
+<span class="thread-actions"><form action="/threads/{id}/archive" method="post">
+<button title="Unarchive thread">▴</button></form></span></div>"#,
+            if thread.id == current { "current" } else { "" },
+            id = thread.id,
+            name = escape_html(&thread.name)
+        ));
+    }
+
+    format!(
+        r#"<div class="thread-scroll">{active}</div>
+<div class="sidebar-bottom"><details class="archived-section"><summary>Archived threads</summary>
+{archived_output}</details><form action="/threads/read" method="post">
+<button>Mark all read</button></form></div>"#
+    )
 }
 
 fn markdown_to_html(
@@ -466,15 +516,24 @@ fn reaction_html(message: &Message) -> String {
                         .map(|f| format!(r#"<img src="/uploads/reactions/{f}" alt="">"#))
                 })
                 .unwrap_or_default();
-            let reactors = reaction
-                .reactors
-                .iter()
-                .map(|name| escape_html(name))
-                .collect::<Vec<_>>()
-                .join("<br>");
+            let reactors = reaction.reactors.iter().map(|reactor| {
+                let picture = reactor.picture.as_deref().map(|path| {
+                    format!(
+                        r#"<img class="reactor-avatar" src="{}" alt="">"#,
+                        escape_html(&picture_url(path))
+                    )
+                }).unwrap_or_default();
+                format!(
+                    r#"<span class="reactor">{picture}<span>{}</span></span>"#,
+                    escape_html(&reactor.name)
+                )
+            }).collect::<String>();
+            let mine = if reaction.mine { " mine" } else { "" };
             format!(
-                r#"<span class="reaction" tabindex="0">{icon} {}<span class="reactor-popup">{reactors}</span></span>"#,
-                reaction.count
+                r#"<span class="reaction{mine}" tabindex="0" data-emoji-id="{emoji_id}" data-message-id="{message_id}">{icon} {count}<span class="reactor-popup">{reactors}</span></span>"#,
+                emoji_id = reaction.emoji_id,
+                message_id = message.id,
+                count = reaction.count
             )
         })
         .collect()
@@ -560,10 +619,13 @@ fn message_html_inner(
         })
         .collect::<String>();
     format!(
-        r#"<article class="message {target_class}" id="message-{id}" style="view-transition-name:{transition_name}">
+        r#"<article class="message {target_class}" id="message-{id}"
+sse-swap="replace-message-{id}" hx-swap="outerHTML"
+style="view-transition-name:{transition_name}">
 <div class="message-actions">{edit}{delete}{react}</div>
-<div class="author">{picture}<strong>{author}</strong><time>{created}</time></div>
-<div class="body">{body}</div>{attachments}<div class="reactions">{reactions}</div></article>"#,
+<div class="message-avatar">{picture}</div>
+<div class="message-main"><div class="author"><strong>{author}</strong><time>{created}</time></div>
+<div class="body">{body}</div>{attachments}<div class="reactions">{reactions}</div></div></article>"#,
         target_class = if target { "target" } else { "" },
         id = message.id,
         transition_name = if new_message {
@@ -575,7 +637,10 @@ fn message_html_inner(
         delete = delete,
         react = reaction_picker(message),
         picture = picture,
-        author = escape_html(&message.author_name),
+        author = format_args!(
+            r#"<button class="username" type="button" data-name="{name}">{name}</button>"#,
+            name = escape_html(&message.author_name)
+        ),
         created = escape_html(&message.created_at),
         body = markdown_to_html(&message.content, custom_emojis, highlight, Some(&user.name),),
         attachments = attachments,
@@ -634,13 +699,20 @@ composer.addEventListener('input',resize);
 composer.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();composer.form.requestSubmit();}});
 composer.addEventListener('dragover',e=>e.preventDefault());
 composer.addEventListener('drop',e=>{e.preventDefault();fileInput.files=e.dataTransfer.files;});
+document.addEventListener('click',e=>{
+  const name=e.target.closest('.username')?.dataset.name;
+  if(!name)return;
+  const start=composer.selectionStart,end=composer.selectionEnd;
+  const mention='@'+name+' ';
+  composer.setRangeText(mention,start,end,'end');
+  composer.focus();
+});
 </script>"#;
     shell(
         &thread.name,
         format!(
             r#"<main hx-ext="sse" sse-connect="/events?thread_id={id}">{header}<div class="layout"><aside class="sidebar"><h2>Threads</h2>
 <div id="thread-list" sse-swap="thread-list" hx-swap="innerHTML">{thread_list}</div>
-<form action="/threads/read" method="post"><button>Mark all read</button></form>
 </aside><section class="chat"><h2>{name}</h2>
 <div id="messages" sse-swap="message" hx-swap="beforeend transition:true"
 hx-on::after-swap="this.scrollTop=this.scrollHeight">{messages}{older}</div>
@@ -740,8 +812,9 @@ pub fn render_reactions(user: &User, emojis: &[Emoji], leaderboard: &[(Emoji, i6
         .map(|e| {
             let filename = e.filename.as_deref().unwrap_or_default();
             format!(
-                r#"<article><img src="/uploads/reactions/{filename}" alt=":{name}:"><strong>:{}:</strong></article>"#,
-                escape_html(&e.name),
+                r#"<article><img src="/uploads/reactions/{filename}" alt=":{name}:"><strong>: {name} :</strong>
+<form action="/reactions/{id}/delete" method="post"><button>Delete</button></form></article>"#,
+                id = e.id,
                 filename = escape_html(filename),
                 name = escape_html(&e.name)
             )
@@ -775,9 +848,9 @@ pub fn render_reactions(user: &User, emojis: &[Emoji], leaderboard: &[(Emoji, i6
     shell(
         "Reactions",
         format!(
-            r#"<main>{header}<section class="panel"><h2>Upload custom emoji</h2>
+            r#"<main>{header}<section class="panel settings-panel"><h2>Upload custom emoji</h2>
 <form action="/reactions" method="post" enctype="multipart/form-data"><input name="name" required maxlength="100" placeholder="Shortcode"><input name="file" type="file" accept="image/*" required><button>Upload</button></form>
-<h2>Custom emoji</h2><div class="custom-emoji-grid">{custom_grid}</div><h2>Last month leaderboard</h2><div class="leaderboard">{board}</div></section></main>"#,
+<h2>Custom emoji</h2><div class="custom-emoji-grid">{custom_grid}</div><h2>Leaderboard (last 30 days)</h2><div class="leaderboard">{board}</div></section></main>"#,
             header = header(user),
             custom_grid = custom_grid,
             board = board

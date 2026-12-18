@@ -20,7 +20,7 @@ SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.sqlite3`.
 ```sql
 users(id, name, email UNIQUE, password_hash, picture, role, created_at)
 sessions(id PRIMARY KEY, user_id, expires_at)
-threads(id, name, parent_id, last_message_id)
+threads(id, name, parent_id, last_message_id, archived)
 messages(id, thread_id, user_id, created_at, content, attachments)
 emojis(id, name UNIQUE, unicode, filename)
 reactions(message_id, user_id, emoji_id)
@@ -55,6 +55,7 @@ custom emoji use `reactions/{name}.jpg`.
 | `GET` | `/threads/{id}/messages` | Load older message fragments |
 | `POST` | `/threads/{id}/messages` | Store a message and uploads |
 | `POST` | `/threads/{id}/mute` | Toggle thread mute |
+| `POST` | `/threads/{id}/archive` | Toggle thread archive |
 | `POST` | `/threads/read` | Mark every thread read |
 | `GET` | `/events?thread_id={id}` | Authenticated SSE stream |
 | `GET` | `/messages/{id}/edit` | Edit-own-message form |

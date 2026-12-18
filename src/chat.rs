@@ -119,7 +119,7 @@ pub async fn thread_page(
         return Err(AppError::not_found());
     };
     let messages = db_call(&state, move |db| {
-        db::load_messages(db, thread_id, query.message, 50)
+        db::load_messages(db, user.id, thread_id, query.message, 50)
     })
     .await?;
     let emojis = db_call(&state, db::load_emojis).await?;
@@ -217,7 +217,7 @@ pub async fn create_message(
         return Err(error);
     }
 
-    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let message = db_call(&state, move |db| db::load_message(db, user.id, message_id)).await?;
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
@@ -225,7 +225,7 @@ pub async fn create_message(
     let fragment = html::live_message_html(&message, &user, &custom_emojis);
     let _ = state.messages.send(LiveMessage {
         thread_id,
-        event: "message",
+        event: "message".into(),
         data: fragment,
     });
     let _ = state.thread_updates.send(());
@@ -238,21 +238,18 @@ pub async fn older_messages(
     Path(thread_id): Path<i64>,
     Query(query): Query<BeforeQuery>,
 ) -> Result<Response, AppError> {
-    if current_user(&state, &headers).await?.is_none() {
+    let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
-    }
+    };
     let thread = db_call(&state, move |db| db::find_thread(db, thread_id)).await?;
     if thread.is_none() {
         return Err(AppError::not_found());
     }
     let messages = db_call(&state, move |db| {
-        db::load_messages_before(db, thread_id, query.before, 50)
+        db::load_messages_before(db, user.id, thread_id, query.before, 50)
     })
     .await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
-    let Some(user) = current_user(&state, &headers).await? else {
-        return Ok(Redirect::to("/").into_response());
-    };
     Ok(Html(html::render_older(
         thread_id,
         &messages,
@@ -270,7 +267,7 @@ pub async fn edit_page(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let message = db_call(&state, move |db| db::load_message(db, user.id, message_id)).await?;
     let Some(message) = message else {
         return Err(AppError::not_found());
     };
@@ -300,7 +297,7 @@ pub async fn edit_message(
     if content.is_empty() || content.len() > 4096 {
         return Err(AppError::bad_request("invalid message"));
     }
-    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let message = db_call(&state, move |db| db::load_message(db, user.id, message_id)).await?;
     let Some(message) = message else {
         return Err(AppError::not_found());
     };
@@ -315,17 +312,16 @@ pub async fn edit_message(
         db::update_message(db, message_id, &content)
     })
     .await?;
-    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let message = db_call(&state, move |db| db::load_message(db, user.id, message_id)).await?;
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
     let fragment = html::message_html(&message, &user, &custom_emojis, false);
-    let data = serde_json::json!({ "id": message_id, "html": fragment }).to_string();
     let _ = state.messages.send(LiveMessage {
         thread_id,
-        event: "replace-message",
-        data,
+        event: format!("replace-message-{message_id}"),
+        data: fragment,
     });
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -366,20 +362,19 @@ pub async fn react(
         .await?
         .ok_or_else(AppError::not_found)?;
     db_call(&state, move |db| {
-        db::add_reaction(db, message_id, user.id, form.emoji_id)
+        db::toggle_reaction(db, message_id, user.id, form.emoji_id)
     })
     .await?;
-    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let message = db_call(&state, move |db| db::load_message(db, user.id, message_id)).await?;
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
     let fragment = html::message_html(&message, &user, &custom_emojis, false);
-    let data = serde_json::json!({ "id": message_id, "html": fragment }).to_string();
     let _ = state.messages.send(LiveMessage {
         thread_id,
-        event: "replace-message",
-        data,
+        event: format!("replace-message-{message_id}"),
+        data: fragment,
     });
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -393,6 +388,19 @@ pub async fn toggle_mute(
         return Ok(Redirect::to("/").into_response());
     };
     db_call(&state, move |db| db::toggle_mute(db, user.id, thread_id)).await?;
+    Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
+}
+
+pub async fn toggle_archive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(thread_id): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(_) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    db_call(&state, move |db| db::toggle_archive(db, thread_id)).await?;
+    let _ = state.thread_updates.send(());
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 

@@ -73,7 +73,10 @@ fn search_regex(
                         'unicode', emojis.unicode, 'filename', emojis.filename,
                         'count', reaction_counts.count,
                         'reactors', (
-                            SELECT json_group_array(users.name)
+                            SELECT json_group_array(json_object(
+                                'name', users.name,
+                                'picture', users.picture
+                            ))
                             FROM reactions AS reactor_reactions
                             JOIN users ON users.id = reactor_reactions.user_id
                             WHERE reactor_reactions.message_id = messages.id
@@ -123,7 +126,10 @@ fn search_fulltext(
                         'unicode', emojis.unicode, 'filename', emojis.filename,
                         'count', reaction_counts.count,
                         'reactors', (
-                            SELECT json_group_array(users.name)
+                            SELECT json_group_array(json_object(
+                                'name', users.name,
+                                'picture', users.picture
+                            ))
                             FROM reactions AS reactor_reactions
                             JOIN users ON users.id = reactor_reactions.user_id
                             WHERE reactor_reactions.message_id = messages.id
