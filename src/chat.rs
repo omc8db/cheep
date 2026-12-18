@@ -99,7 +99,7 @@ async fn parse_message_multipart(
 
     let message = message.unwrap_or_default();
     let message = message.trim();
-    if message.is_empty() || message.len() > 4096 {
+    if (message.is_empty() && uploads.is_empty()) || message.len() > 4096 {
         return Err(AppError::bad_request("invalid message"));
     }
     Ok((message.to_owned(), uploads))
@@ -280,7 +280,11 @@ pub async fn edit_page(
     let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
         .await?
         .ok_or_else(AppError::not_found)?;
-    Ok(Html(html::render_edit(&user, thread_id, &message)).into_response())
+    if headers.contains_key("hx-request") {
+        Ok(Html(html::render_edit_fragment(&user, &message)).into_response())
+    } else {
+        Ok(Html(html::render_edit(&user, thread_id, &message)).into_response())
+    }
 }
 
 pub async fn edit_message(
@@ -390,6 +394,18 @@ pub async fn toggle_mute(
     };
     db_call(&state, move |db| db::toggle_mute(db, user.id, thread_id)).await?;
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
+}
+
+pub async fn mark_all_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    db_call(&state, move |db| db::mark_all_seen(db, user.id)).await?;
+    let _ = state.thread_updates.send(());
+    Ok(Redirect::to("/threads/1").into_response())
 }
 
 pub async fn events(

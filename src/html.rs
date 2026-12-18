@@ -13,7 +13,7 @@ main { max-width: 72rem; height: 100vh; margin: 0 auto; padding: .75rem; }
 header { display: flex; align-items: center; gap: .6rem; margin-bottom: .65rem; }
 header h1 { margin: 0; font-size: 1.35rem; }
 header nav { margin-left: auto; display: flex; gap: .65rem; align-items: center; }
-.quick-search-wrap { position: relative; width: min(22rem, 35vw); }
+.quick-search-wrap { position: relative; width: min(22rem, 35vw); margin-inline: auto; }
 .quick-search { display: flex; margin: 0; }
 .quick-search input { width: 100%; min-width: 0; }
 #quick-results { position: absolute; z-index: 20; top: calc(100% + .35rem); right: 0;
@@ -22,6 +22,14 @@ header nav { margin-left: auto; display: flex; gap: .65rem; align-items: center;
   box-shadow: 0 .35rem 1rem #0004; animation: fade-in .15s ease; }
 #quick-results:empty { display: none; }
 header img, .author img { width: 1.65rem; height: 1.65rem; border-radius: 50%; object-fit: cover; }
+.header-profile { margin-left: auto; position: relative; }
+.header-profile summary { list-style: none; cursor: pointer; }
+.header-profile summary img { width: 2.2rem; height: 2.2rem; }
+.header-profile nav { position: absolute; right: 0; top: 2.4rem; z-index: 30;
+  display: grid; min-width: 10rem; padding: .45rem; background: #fff;
+  border: 1px solid #bbb; border-radius: .35rem; box-shadow: 0 .25rem .75rem #0004; }
+.header-profile nav a, .header-profile nav button { display: block; width: 100%;
+  padding: .35rem; text-align: left; border: 0; background: transparent; }
 .layout { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .65rem;
   height: calc(100vh - 3.8rem); }
 .sidebar, .chat, .panel { background: #fff; padding: .75rem; border-radius: .35rem; }
@@ -46,6 +54,8 @@ header img, .author img { width: 1.65rem; height: 1.65rem; border-radius: 50%; o
   background: #fff; border: 1px solid #bbb; padding: .55rem; border-radius: .35rem;
   box-shadow: 0 .25rem .75rem #0003; opacity: 1; transition: opacity .15s ease;
 }
+.thread-row details form { right: auto; left: 0; max-width: calc(100vw - 2rem); }
+.thread-row details form input { width: 100%; }
 
 .thread-row details[open] form { animation: fade-in .15s ease; }
 form { display: grid; gap: .55rem; }
@@ -72,20 +82,33 @@ button { cursor: pointer; }
   border-radius: .35rem; box-shadow: 0 .2rem .7rem #0003; }
 .message-actions details[open] form { animation: fade-in .15s ease; }
 .reaction-picker { position: relative; }
+.message-actions { z-index: 30; }
 .reaction-picker summary { cursor: pointer; list-style: none; }
-.reaction-popup { position: absolute; right: 0; top: 1.5rem; z-index: 10;
+.reaction-popup { position: fixed; z-index: 100;
   width: 16rem; padding: .45rem; background: #fff; border: 1px solid #bbb;
   border-radius: .35rem; box-shadow: 0 .25rem .75rem #0004;
   animation: fade-in .15s ease; }
+.reaction-popup:popover-open { display: block; }
 .reaction-popup input { width: 100%; margin-bottom: .35rem; }
 .reaction-options { max-height: 15rem; overflow-y: auto; display: grid; gap: .2rem; }
 .reaction-choice { display: flex; align-items: center; gap: .35rem; width: 100%;
   text-align: left; background: transparent; border: 0; }
 .reaction-choice img { width: 1.25rem; height: 1.25rem; object-fit: contain; }
+.reaction { position: relative; }
+.reaction:hover .reactor-popup, .reaction:focus-within .reactor-popup { display: block; }
+.reactor-popup { display: none; position: absolute; z-index: 40; left: 0; top: 1.5rem;
+  min-width: 8rem; padding: .35rem; background: #fff; border: 1px solid #bbb;
+  border-radius: .35rem; box-shadow: 0 .25rem .75rem #0004; }
+.tag-pip { display: inline-block; width: .45rem; height: .45rem; margin-right: .35rem;
+  border-radius: 50%; background: #d40000; }
+.tagged-mention { color: #d40000; font-weight: 700; }
 .reactions { display: flex; gap: .25rem; margin-top: .2rem; }
 .reaction { border: 1px solid #bbb; border-radius: 1rem; padding: .1rem .4rem; background: transparent; }
 .reaction img { width: 1.1rem; height: 1.1rem; vertical-align: middle; }
-.composer { position: relative; margin-top: .55rem; }
+.composer { position: relative; margin-top: .55rem; display: grid;
+  grid-template-columns: 3.45rem minmax(0,1fr); align-items: end; }
+.composer-picture { width: 3rem; height: 3rem; object-fit: cover; border-radius: 50%;
+  align-self: end; margin-right: .45rem; }
 .composer textarea { width: 100%; min-height: 2.45rem; max-height: 10rem; padding: .55rem 5.4rem .55rem .55rem; line-height: 1.25; }
 .composer .overlay { position: absolute; right: .35rem; bottom: .35rem; display: flex; gap: .25rem; }
 .composer .overlay button, .composer .overlay label { padding: .25rem .45rem; cursor: pointer; }
@@ -101,6 +124,10 @@ button { cursor: pointer; }
 .leaderboard img { width: 2.5rem; height: 2.5rem; object-fit: contain; }
 .leaderboard .bar { height: .55rem; background: #ddd; border-radius: .35rem; overflow: hidden; }
 .leaderboard .bar span { display: block; height: 100%; background: #075c88; }
+.custom-emoji-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(7rem,1fr)); gap: .45rem; }
+.custom-emoji-grid article { display: grid; justify-items: center; padding: .45rem;
+  border: 1px solid #bbb; border-radius: .35rem; }
+.custom-emoji-grid img { width: 3rem; height: 3rem; object-fit: contain; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes slide-up { from { opacity: 0; transform: translateY(.7rem); } to { opacity: 1; transform: translateY(0); } }
 @keyframes slide-in-bottom { from { opacity: 0; transform: translateY(2rem); } to { opacity: 1; transform: translateY(0); } }
@@ -115,6 +142,9 @@ button { cursor: pointer; }
   body { overflow: auto; }
   main { height: auto; }
   #messages { max-height: 65vh; }
+  .quick-search-wrap { width: calc(100vw - 2rem); margin: 0; }
+  header { flex-wrap: wrap; }
+  header nav { margin-left: 0; }
 }
 @media (prefers-color-scheme: dark) {
   body { background: #171717; color: #eee; }
@@ -124,6 +154,7 @@ button { cursor: pointer; }
   .thread-row.current>a { color: #fff; }
   .thread-row details form, .message-actions details form { background: #292929; border-color: #555; }
   .reaction-popup { background: #292929; border-color: #555; }
+  .header-profile nav, .reactor-popup { background: #292929; border-color: #555; }
   .author time { color: #aaa; }
   .message.target { background: #604d00; outline-color: #e1b900; }
 }
@@ -198,6 +229,11 @@ document.addEventListener('toggle',event=>{
   if(event.target.matches('.reaction-picker')&&event.target.open){
     const popup=event.target.querySelector('.reaction-popup');
     renderReactionChoices(popup);
+    popup.showPopover();
+    const rect=event.target.querySelector('summary').getBoundingClientRect();
+    popup.style.left=Math.max(8,Math.min(rect.left,innerWidth-popup.offsetWidth-8))+'px';
+    popup.style.top=(rect.bottom+4)+'px';
+    popup.style.right='auto';
     popup.querySelector('input').focus();
   }
 },true);
@@ -219,6 +255,8 @@ document.addEventListener('click',async event=>{
     const updated=[id,...recentReactions.filter(x=>x!==id)].slice(0,12);
     recentReactions.splice(0,recentReactions.length,...updated);
     localStorage.setItem('cheep-reactions',JSON.stringify(updated));
+    const popup=picker.querySelector('.reaction-popup');
+    if(popup.matches(':popover-open')) popup.hidePopover();
     picker.removeAttribute('open');
   }
 });
@@ -241,10 +279,11 @@ fn header(user: &User) -> String {
         .map(|p| format!(r#"<img src="{}" alt="">"#, escape_html(&picture_url(p))))
         .unwrap_or_default();
     format!(
-        r#"<header><h1><a href="/threads/1">cheep</a></h1>{picture}<span>{}</span>
-{quick}<nav><a href="/search">Search</a><a href="/reactions">Reactions</a>{users}<a href="/settings">Settings</a>
-<form action="/logout" method="post"><button>Log out</button></form></nav></header>"#,
-        escape_html(&user.name),
+        r#"<header><h1><a href="/threads/1">cheep</a></h1>
+{quick}<nav><a href="/search">Search</a>{users}</nav>
+<details class="header-profile"><summary title="Account">{picture}</summary>
+<nav><a href="/settings">Settings</a><a href="/reactions">Custom reacts</a>
+<form action="/logout" method="post"><button>Log out</button></form></nav></details></header>"#,
         quick = quick_search(),
         users = if user.role == "admin" {
             r#"<a href="/users">Users</a>"#
@@ -299,9 +338,14 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
                 break;
             }
         }
+        let tagged = if thread.tagged {
+            r#"<span class="tag-pip" title="Tagged"></span>"#
+        } else {
+            ""
+        };
         output.push_str(&format!(
             r#"<div class="thread-row {} {} {}" style="padding-left:{}rem">
-<a href="/threads/{id}">{name}</a><span class="thread-actions">
+<a href="/threads/{id}">{tagged}{name}</a><span class="thread-actions">
 <form action="/threads/{id}/mute" method="post"><button title="{mute_title}">{mute_icon}</button></form>
 <details><summary title="Create child thread">+</summary>
 <form action="/threads" method="post"><input name="name" required maxlength="100" placeholder="Thread name">
@@ -314,6 +358,8 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
             name = escape_html(&thread.name),
             mute_title = if thread.muted { "Unmute thread" } else { "Mute thread" },
             mute_icon = if thread.muted { "🔊" } else { "🔇" }
+            ,
+            tagged = tagged
         ));
     }
     output
@@ -323,6 +369,7 @@ fn markdown_to_html(
     markdown: &str,
     custom_emojis: &[Emoji],
     highlight: Option<(&str, &str)>,
+    tag_name: Option<&str>,
 ) -> String {
     let mut markdown = markdown.to_owned();
     for emoji in custom_emojis {
@@ -343,7 +390,20 @@ fn markdown_to_html(
         | Options::ENABLE_SMART_PUNCTUATION;
     let mut rendered = String::new();
     html::push_html(&mut rendered, Parser::new_ext(&markdown, options));
-    let rendered = Builder::default().clean(&rendered).to_string();
+    let mut rendered = Builder::default().clean(&rendered).to_string();
+    if let Some(name) = tag_name
+        && let Ok(regex) = RegexBuilder::new(&format!(r"(?i)@{}", regex::escape(name))).build()
+    {
+        rendered = regex
+            .replace_all(
+                &rendered,
+                &format!(
+                    r#"<span class="tagged-mention">@{}</span>"#,
+                    escape_html(name)
+                ),
+            )
+            .to_string();
+    }
     highlight
         .and_then(|(query, mode)| highlight_regex(query, mode))
         .map(|regex| highlight_html(&rendered, &regex))
@@ -406,7 +466,16 @@ fn reaction_html(message: &Message) -> String {
                         .map(|f| format!(r#"<img src="/uploads/reactions/{f}" alt="">"#))
                 })
                 .unwrap_or_default();
-            format!(r#"<span class="reaction">{icon} {}</span>"#, reaction.count)
+            let reactors = reaction
+                .reactors
+                .iter()
+                .map(|name| escape_html(name))
+                .collect::<Vec<_>>()
+                .join("<br>");
+            format!(
+                r#"<span class="reaction" tabindex="0">{icon} {}<span class="reactor-popup">{reactors}</span></span>"#,
+                reaction.count
+            )
         })
         .collect()
 }
@@ -414,7 +483,7 @@ fn reaction_html(message: &Message) -> String {
 fn reaction_picker(message: &Message) -> String {
     format!(
         r#"<details class="reaction-picker" data-message-id="{id}"><summary title="React">☺</summary>
-<div class="reaction-popup"><input placeholder="Filter reactions" autocomplete="off">
+<div class="reaction-popup" popover="auto"><input placeholder="Filter reactions" autocomplete="off">
 <div class="reaction-options"></div></div></details>"#,
         id = message.id
     )
@@ -448,8 +517,9 @@ fn message_html_inner(
         .unwrap_or_default();
     let edit = if message.author_id == Some(user.id) {
         format!(
-            r#"<a href="/messages/{}/edit" title="Edit">✎</a>"#,
-            message.id
+            r##"<a href="/messages/{id}/edit" title="Edit" hx-get="/messages/{id}/edit"
+        hx-target="#message-{id}" hx-swap="outerHTML">✎</a>"##,
+            id = message.id
         )
     } else {
         String::new()
@@ -507,7 +577,7 @@ fn message_html_inner(
         picture = picture,
         author = escape_html(&message.author_name),
         created = escape_html(&message.created_at),
-        body = markdown_to_html(&message.content, custom_emojis, highlight),
+        body = markdown_to_html(&message.content, custom_emojis, highlight, Some(&user.name),),
         attachments = attachments,
         reactions = reaction_html(message)
     )
@@ -538,6 +608,16 @@ pub fn render_chat(
     custom_emojis: &[Emoji],
 ) -> String {
     let emoji_catalog = serde_json::to_string(emojis).unwrap_or_else(|_| "[]".into());
+    let composer_picture = user
+        .picture
+        .as_deref()
+        .map(|p| {
+            format!(
+                r#"<img class="composer-picture" src="{}" alt="">"#,
+                escape_html(&picture_url(p))
+            )
+        })
+        .unwrap_or_default();
     let message_html = messages
         .iter()
         .map(|m| message_html(m, user, custom_emojis, target == Some(m.id)))
@@ -560,12 +640,14 @@ composer.addEventListener('drop',e=>{e.preventDefault();fileInput.files=e.dataTr
         format!(
             r#"<main hx-ext="sse" sse-connect="/events?thread_id={id}">{header}<div class="layout"><aside class="sidebar"><h2>Threads</h2>
 <div id="thread-list" sse-swap="thread-list" hx-swap="innerHTML">{thread_list}</div>
+<form action="/threads/read" method="post"><button>Mark all read</button></form>
 </aside><section class="chat"><h2>{name}</h2>
 <div id="messages" sse-swap="message" hx-swap="beforeend transition:true"
 hx-on::after-swap="this.scrollTop=this.scrollHeight">{messages}{older}</div>
 <form class="composer" action="/threads/{id}/messages" method="post" enctype="multipart/form-data"
 hx-post="/threads/{id}/messages" hx-swap="none" hx-on::after-request="this.reset(); resize()">
-<textarea name="message" rows="1" required maxlength="4096" placeholder="Write a message"></textarea>
+{composer_picture}
+<textarea name="message" rows="1" maxlength="4096" placeholder="Write a message"></textarea>
 <div class="overlay"><label title="Attach file">＋<input type="file" name="files" multiple></label><button title="Send">Send</button></div>
 </form></section></div><script id="emoji-catalog" type="application/json">{emoji_catalog}</script>{target_script}{composer_script}</main>"#,
             header = header(user),
@@ -576,7 +658,8 @@ hx-post="/threads/{id}/messages" hx-swap="none" hx-on::after-request="this.reset
             older = older_sentinel(thread.id, oldest),
             target_script = target_script,
             composer_script = composer_script,
-            emoji_catalog = emoji_catalog
+            emoji_catalog = emoji_catalog,
+            composer_picture = composer_picture
         ),
     )
 }
@@ -615,7 +698,11 @@ pub fn render_settings(user: &User, error: Option<&str>) -> String {
         "Settings",
         format!(
             r#"<main>{header}<section class="panel"><h2>Profile</h2>{error}{picture}<form action="/settings/profile" method="post" enctype="multipart/form-data"><input name="name" required maxlength="100" value="{name}"><input name="picture" type="file" accept="image/*"><button>Save profile</button></form>
-<h2>Change password</h2><form action="/settings/password" method="post"><input name="current_password" type="password" required><input name="new_password" type="password" required minlength="8" maxlength="128"><input name="password_confirm" type="password" required minlength="8" maxlength="128"><button>Change password</button></form></section></main>"#,
+<h2>Change password</h2><form action="/settings/password" method="post">
+<label>Current password<input name="current_password" type="password" required></label>
+<label>New password<input name="new_password" type="password" required minlength="8" maxlength="128"></label>
+<label>Confirm new password<input name="password_confirm" type="password" required minlength="8" maxlength="128"></label>
+<button>Change password</button></form></section></main>"#,
             header = header(user),
             name = escape_html(&user.name)
         ),
@@ -624,9 +711,17 @@ pub fn render_settings(user: &User, error: Option<&str>) -> String {
 
 pub fn render_users(user: &User, users: &[User]) -> String {
     let rows = users.iter().map(|u| format!(
-        r#"<article><strong>{}</strong> · {} · {}{kick}</article>"#,
-        escape_html(&u.name), escape_html(&u.role),
+        r#"<article><strong>{}</strong> · {}{role}{kick}</article>"#,
+        escape_html(&u.name),
         if u.id == user.id { "you" } else { "" },
+        role = if u.id != user.id {
+            format!(
+                r#"<form action="/users/{}/role" method="post"><select name="role"><option value="standard"{standard}>standard</option><option value="admin"{admin}>admin</option></select><button>Set role</button></form>"#,
+                u.id,
+                standard = if u.role == "standard" { " selected" } else { "" },
+                admin = if u.role == "admin" { " selected" } else { "" }
+            )
+        } else { String::new() },
         kick = if u.id != user.id { format!(r#"<form action="/users/{}/kick" method="post"><button>Kick</button></form>"#,u.id) } else { String::new() }
     )).collect::<String>();
     shell(
@@ -640,14 +735,15 @@ pub fn render_users(user: &User, users: &[User]) -> String {
 }
 
 pub fn render_reactions(user: &User, emojis: &[Emoji], leaderboard: &[(Emoji, i64)]) -> String {
-    let options = emojis
+    let custom_grid = emojis
         .iter()
         .map(|e| {
-            let label = e.unicode.as_deref().unwrap_or(&e.name);
+            let filename = e.filename.as_deref().unwrap_or_default();
             format!(
-                r#"<option value="{}">{}</option>"#,
-                e.id,
-                escape_html(label)
+                r#"<article><img src="/uploads/reactions/{filename}" alt=":{name}:"><strong>:{}:</strong></article>"#,
+                escape_html(&e.name),
+                filename = escape_html(filename),
+                name = escape_html(&e.name)
             )
         })
         .collect::<String>();
@@ -679,11 +775,11 @@ pub fn render_reactions(user: &User, emojis: &[Emoji], leaderboard: &[(Emoji, i6
     shell(
         "Reactions",
         format!(
-            r#"<main>{header}<section class="panel"><h2>Custom emoji</h2>
+            r#"<main>{header}<section class="panel"><h2>Upload custom emoji</h2>
 <form action="/reactions" method="post" enctype="multipart/form-data"><input name="name" required maxlength="100" placeholder="Shortcode"><input name="file" type="file" accept="image/*" required><button>Upload</button></form>
-<h2>Available emoji</h2><select>{options}</select><h2>Last month leaderboard</h2><div class="leaderboard">{board}</div></section></main>"#,
+<h2>Custom emoji</h2><div class="custom-emoji-grid">{custom_grid}</div><h2>Last month leaderboard</h2><div class="leaderboard">{board}</div></section></main>"#,
             header = header(user),
-            options = options,
+            custom_grid = custom_grid,
             board = board
         ),
     )
@@ -701,6 +797,20 @@ hx-post="/messages/{id}" hx-swap="none" hx-on::after-request="window.location.hr
             thread_id = thread_id,
             content = escape_html(&message.content)
         ),
+    )
+}
+
+pub fn render_edit_fragment(user: &User, message: &Message) -> String {
+    format!(
+        r#"<article class="message" id="message-{id}" style="view-transition-name:message-{id}">
+<div class="author"><strong>{author}</strong></div>
+<form action="/messages/{id}" method="post" hx-post="/messages/{id}" hx-swap="none">
+<textarea name="message" required maxlength="4096">{content}</textarea>
+<button>Save</button><button type="button"
+onclick="window.location.reload()">Cancel</button></form></article>"#,
+        id = message.id,
+        author = escape_html(&user.name),
+        content = escape_html(&message.content)
     )
 }
 
@@ -766,7 +876,7 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             r##"<main>{header}<section class="panel"><h2>Search messages</h2>
 <form class="search-form" action="/search" method="get" hx-get="/search/results"
 hx-trigger="input changed delay:300ms, change changed delay:300ms" hx-target="#search-results" hx-sync="closest form:replace">
-<input name="q" value="{q}" required placeholder="Search message bodies">
+<input name="q" value="{q}" placeholder="Search message bodies">
 <select name="mode"><option value="regex"{regex}>Regex</option><option value="fulltext"{fulltext}>Full text</option></select>
 <select name="preset" onchange="this.form.querySelector('.custom-dates')?.remove();this.value==='custom'&&this.form.insertAdjacentHTML('beforeend','<div class=custom-dates><input name=from type=date><input name=to type=date></div>')">
 <option value="30days"{days}>Last 30 days</option><option value="today"{today}>Today</option><option value="week"{week}>This week</option><option value="month"{month}>This month</option><option value="year"{year}>This year</option><option value="all"{all}>All time</option><option value="custom"{custom_selected}>Custom</option></select>

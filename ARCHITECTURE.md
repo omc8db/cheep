@@ -24,13 +24,15 @@ threads(id, name, parent_id, last_message_id)
 messages(id, thread_id, user_id, created_at, content, attachments)
 emojis(id, name UNIQUE, unicode, filename)
 reactions(message_id, user_id, emoji_id)
-last_seen(user_id, thread_id, message_id)
+last_seen(user_id, thread_id, message_id, tagged)
 mutes(user_id, thread_id)
 ```
 
 `attachments` is a JSON array. `messages_fts` provides SQLite FTS5 search.
-SQLite uses WAL, `synchronous=NORMAL`, a 5-second busy timeout, a 1000-page
-autocheckpoint, a 64 MiB WAL limit, a 4 MiB cache, and no mmap.
+SQLite tuning settings are optimized to be performant and MicroSD card friendly on a pi
+by minimizing fsync calls, using a WAL and doing as much in RAM as possible.
+This was a deliberate tradeoff against possibly losing a few seconds of updates on power loss.
+It's a casual chat app, it's fine.
 
 Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`
 Profile thumbnails use `profiles/{user_id}.jpg`
@@ -47,11 +49,13 @@ custom emoji use `reactions/{name}.jpg`.
 | `POST` | `/settings/profile`, `/settings/password` | Update account |
 | `GET` | `/users` | Admin user list |
 | `POST` | `/users/{id}/kick` | Admin-only account removal |
+| `POST` | `/users/{id}/role` | Admin-only role change |
 | `POST` | `/threads` | Create a child thread |
 | `GET` | `/threads/{id}` | Render a thread and recent messages |
 | `GET` | `/threads/{id}/messages` | Load older message fragments |
 | `POST` | `/threads/{id}/messages` | Store a message and uploads |
 | `POST` | `/threads/{id}/mute` | Toggle thread mute |
+| `POST` | `/threads/read` | Mark every thread read |
 | `GET` | `/events?thread_id={id}` | Authenticated SSE stream |
 | `GET` | `/messages/{id}/edit` | Edit-own-message form |
 | `POST` | `/messages/{id}` | Save own message edit |

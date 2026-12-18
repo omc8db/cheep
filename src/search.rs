@@ -71,7 +71,14 @@ fn search_regex(
                     SELECT json_group_array(json_object(
                         'emoji_id', emojis.id, 'name', emojis.name,
                         'unicode', emojis.unicode, 'filename', emojis.filename,
-                        'count', reaction_counts.count
+                        'count', reaction_counts.count,
+                        'reactors', (
+                            SELECT json_group_array(users.name)
+                            FROM reactions AS reactor_reactions
+                            JOIN users ON users.id = reactor_reactions.user_id
+                            WHERE reactor_reactions.message_id = messages.id
+                              AND reactor_reactions.emoji_id = reaction_counts.emoji_id
+                        )
                     ))
                     FROM (
                         SELECT emoji_id, COUNT(*) AS count
@@ -114,7 +121,14 @@ fn search_fulltext(
                     SELECT json_group_array(json_object(
                         'emoji_id', emojis.id, 'name', emojis.name,
                         'unicode', emojis.unicode, 'filename', emojis.filename,
-                        'count', reaction_counts.count
+                        'count', reaction_counts.count,
+                        'reactors', (
+                            SELECT json_group_array(users.name)
+                            FROM reactions AS reactor_reactions
+                            JOIN users ON users.id = reactor_reactions.user_id
+                            WHERE reactor_reactions.message_id = messages.id
+                              AND reactor_reactions.emoji_id = reaction_counts.emoji_id
+                        )
                     ))
                     FROM (
                         SELECT emoji_id, COUNT(*) AS count

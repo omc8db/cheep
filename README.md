@@ -1,9 +1,30 @@
-# cheep
+# cheep 🐤
 
-A minimal offline chat prototype using Rust, Axum, SQLite, HTMX, and SSE.
+Cheep is a minimalist group chat server built on Rust, SQLite and HTMX.
 
-It includes accounts, admin users, threaded Markdown messages, reactions,
-uploads, pagination, unread threads, and live search.
+It was designed as a fun project to see how small and efficient I could
+squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
+
+## System Requirements
+
+* 40MB RAM
+* 15MB free disk space + room for image uploads
+* Probably a CPU
+* Reachable public IP if you want to put it on the internet*
+
+## Feature Roadmap
+
+[x] User Accounts
+[x] Messaging
+[x] Image and File Uploads
+[x] Admin actions (manage users, remove messages)
+[x] Reacts, including custom emoji
+[x] Nesting Threads
+[ ] Unread message indicators and Mentions
+[ ] Aarch64 cross-compilation
+[ ] Push Notifications
+[ ] Progressive Web App
+[ ] OIDC Sign-in
 
 ## Build
 
@@ -13,8 +34,9 @@ Requires Rust with Cargo.
 cargo build --release
 ```
 
-The release binary is `target/release/cheep`. Frontend assets are embedded;
-runtime operation does not require internet access.
+The release binary is `target/release/cheep`. 
+This binary is self-contained; all assets are embedded and libraries are static linked.
+You can just copy it and go.
 
 ## Run
 

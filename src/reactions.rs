@@ -13,7 +13,7 @@ pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Result<R
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    let emojis = db_call(&state, db::load_emojis).await?;
+    let emojis = db_call(&state, db::load_custom_emojis).await?;
     let leaderboard = db_call(&state, db::load_reaction_leaderboard).await?;
     Ok(Html(html::render_reactions(&user, &emojis, &leaderboard)).into_response())
 }
