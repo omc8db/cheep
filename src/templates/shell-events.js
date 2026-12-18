@@ -10,6 +10,44 @@ function currentLayout(){
   return document.getElementById('layout');
 }
 
+function applyTheme(theme){
+  document.documentElement.dataset.theme=theme;
+  document.documentElement.style.colorScheme=theme;
+  const button=document.querySelector('.theme-toggle');
+  if(button){
+    button.textContent=theme==='dark'?'☀':'☾';
+    button.setAttribute('aria-label',`Switch to ${theme==='dark'?'light':'dark'} theme`);
+  }
+}
+
+function initializeTheme(){
+  const saved=localStorage.getItem('cheep:theme');
+  applyTheme(saved==='dark'||saved==='light'?saved:'light');
+  document.querySelector('.theme-toggle')?.addEventListener('click',()=>{
+    const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';
+    localStorage.setItem('cheep:theme',theme);
+    applyTheme(theme);
+  });
+}
+
+function initializeSearchFilters(){
+  document.querySelectorAll('.search-filter input[data-filter]').forEach(input=>{
+    input.addEventListener('change',()=>{
+      const type=input.dataset.filter;
+      const form=input.closest('form');
+      const values=[...form.querySelectorAll(`input[data-filter="${type}"]:checked`)].map(item=>item.value);
+      form.querySelector(`input[type=hidden][name="${type}"]`).value=values.join(',');
+    });
+  });
+}
+
+function updateJumpToLatest(layout=currentLayout()){
+  const pane=layout?.querySelector('#messages');
+  const button=layout?.querySelector('.jump-to-latest');
+  if(!pane||!button)return;
+  button.hidden=pane.scrollHeight-pane.scrollTop-pane.clientHeight<36;
+}
+
 function scrollStorageKey(layout){
   return `cheep:thread:${layout.dataset.threadId}:message`;
 }
@@ -91,6 +129,7 @@ function initializeChat(layout){
   });
   let saveTimer;
   pane.addEventListener('scroll',()=>{
+    updateJumpToLatest(layout);
     clearTimeout(saveTimer);
     saveTimer=setTimeout(()=>{
       const message=lastVisibleMessage(pane);
@@ -107,6 +146,14 @@ function initializeChat(layout){
   });
   layout.classList.add('mobile-entering-thread');
   setTimeout(()=>layout.classList.remove('mobile-entering-thread'),180);
+  updateJumpToLatest(layout);
+  const archived=layout.querySelector('.archived-section');
+  if(archived){
+    archived.open=localStorage.getItem('cheep:archived-open')==='true';
+    archived.addEventListener('toggle',()=>{
+      localStorage.setItem('cheep:archived-open',String(archived.open));
+    });
+  }
 }
 
 document.addEventListener('htmx:sseOpen',event=>{
@@ -141,6 +188,10 @@ document.addEventListener('htmx:afterSwap',event=>{
     pane.scrollTop=messageNearBottom?pane.scrollHeight:messageScrollTop;
   }else if(pane&&target?.id==='older-messages'){
     pane.scrollTop=olderScrollTop+pane.scrollHeight-olderScrollHeight;
+  }else if(pane&&target?.id==='newer-messages'){
+    if(!pane.querySelector('#newer-messages')){
+      currentLayout().dataset.atLatest='true';
+    }
   }else if(target?.closest?.('.message')&&pane){
     const anchor=preservedAnchor?document.getElementById(preservedAnchor.id):null;
     if(anchor){
@@ -151,7 +202,11 @@ document.addEventListener('htmx:afterSwap',event=>{
     }
     preservedAnchor=null;
   }
+  if(pane&&currentLayout()?.dataset.atLatest==='false'&&event.target?.closest?.('#messages')){
+    pane.querySelectorAll('.message-new').forEach(message=>message.remove());
+  }
   if(pane)decorateMentions(pane);
+  updateJumpToLatest(currentLayout());
   target?.querySelectorAll?.('.reaction').forEach(reaction=>{
     reaction.classList.remove('bump');
     void reaction.offsetWidth;
@@ -161,7 +216,7 @@ document.addEventListener('htmx:afterSwap',event=>{
 document.addEventListener('htmx:afterSettle',()=>{
   const layout=currentLayout();
   initializeChat(layout);
-  decorateMentions(layout);
+  if(typeof decorateMentions==='function')decorateMentions(layout);
   scrollTargetIntoView(layout);
 });
 document.addEventListener('click',async event=>{
@@ -183,4 +238,6 @@ window.addEventListener('beforeunload',()=>{
   activeEventSources.clear();
 });
 initializeChat(currentLayout());
-decorateMentions(currentLayout());
+if(typeof decorateMentions==='function')decorateMentions(currentLayout());
+initializeTheme();
+initializeSearchFilters();

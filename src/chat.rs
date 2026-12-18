@@ -29,11 +29,14 @@ pub struct ThreadForm {
 #[derive(Deserialize)]
 pub struct TargetQuery {
     message: Option<i64>,
+    date: Option<String>,
+    latest: Option<String>,
 }
 
 #[derive(Deserialize)]
-pub struct BeforeQuery {
-    before: i64,
+pub struct PageQuery {
+    before: Option<i64>,
+    after: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -127,8 +130,19 @@ pub async fn thread_page(
     let Some(mut thread) = thread else {
         return Err(AppError::not_found());
     };
+    let query_message = if query.latest.is_some() {
+        None
+    } else if let Some(date) = query.date.as_deref() {
+        let date = date.to_owned();
+        db_call(&state, move |db| {
+            db::find_message_on_date(db, thread_id, &date)
+        })
+        .await?
+    } else {
+        query.message
+    };
     let messages = db_call(&state, move |db| {
-        db::load_messages(db, user.id, thread_id, query.message, 50)
+        db::load_messages(db, user.id, thread_id, query_message, 50)
     })
     .await?;
     let emojis = db_call(&state, db::load_emojis).await?;
@@ -153,7 +167,7 @@ pub async fn thread_page(
             &thread,
             &threads,
             &messages,
-            query.message,
+            query_message,
             &emojis,
             &custom_emojis,
             &users,
@@ -164,7 +178,7 @@ pub async fn thread_page(
             &thread,
             &threads,
             &messages,
-            query.message,
+            query_message,
             &emojis,
             &custom_emojis,
             &users,
@@ -259,7 +273,7 @@ pub async fn older_messages(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(thread_id): Path<i64>,
-    Query(query): Query<BeforeQuery>,
+    Query(query): Query<PageQuery>,
 ) -> Result<Response, AppError> {
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
@@ -268,18 +282,26 @@ pub async fn older_messages(
     if thread.is_none() {
         return Err(AppError::not_found());
     }
-    let messages = db_call(&state, move |db| {
-        db::load_messages_before(db, user.id, thread_id, query.before, 50)
-    })
-    .await?;
+    let messages = if let Some(before) = query.before {
+        db_call(&state, move |db| {
+            db::load_messages_before(db, user.id, thread_id, before, 50)
+        })
+        .await?
+    } else if let Some(after) = query.after {
+        db_call(&state, move |db| {
+            db::load_messages_after(db, user.id, thread_id, after, 50)
+        })
+        .await?
+    } else {
+        return Err(AppError::bad_request("message cursor required"));
+    };
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
-    Ok(Html(html::render_older(
-        thread_id,
-        &messages,
-        &user,
-        &custom_emojis,
-    ))
-    .into_response())
+    let html = if query.before.is_some() {
+        html::render_older(thread_id, &messages, &user, &custom_emojis)
+    } else {
+        html::render_newer(thread_id, &messages, &user, &custom_emojis)
+    };
+    Ok(Html(html).into_response())
 }
 
 pub async fn edit_page(

@@ -483,7 +483,13 @@ fn message_html_inner(
 
 fn older_sentinel(thread_id: i64, before: Option<i64>) -> String {
     before.map(|id| format!(
-        r#"<div id="older-messages" hx-get="/threads/{thread_id}/messages?before={id}" hx-trigger="revealed" hx-swap="outerHTML"></div>"#
+        r#"<div id="older-messages" class="history-sentinel" hx-get="/threads/{thread_id}/messages?before={id}" hx-trigger="intersect once" hx-swap="outerHTML"></div>"#
+    )).unwrap_or_default()
+}
+
+fn newer_sentinel(thread_id: i64, after: Option<i64>) -> String {
+    after.map(|id| format!(
+        r#"<div id="newer-messages" class="history-sentinel" data-has-newer="true" hx-get="/threads/{thread_id}/messages?after={id}" hx-trigger="intersect once" hx-swap="outerHTML"></div>"#
     )).unwrap_or_default()
 }
 
@@ -575,12 +581,30 @@ pub fn render_chat_layout(
         name = escape_html(&thread.name),
         id = thread.id,
         target_id = target.map(|id| id.to_string()).unwrap_or_default(),
+        at_latest = if target.is_none() { "true" } else { "false" },
         messages = message_html,
         older = older_sentinel(thread.id, oldest),
+        newer = newer_sentinel(thread.id, target.and(messages.last().map(|m| m.id))),
         composer_script = composer_script,
         emoji_catalog = emoji_catalog,
         user_catalog = user_catalog,
         composer_picture = composer_picture
+    )
+}
+
+pub fn render_newer(
+    thread_id: i64,
+    messages: &[Message],
+    user: &User,
+    custom_emojis: &[Emoji],
+) -> String {
+    let html = messages
+        .iter()
+        .map(|m| message_html(m, user, custom_emojis, false))
+        .collect::<String>();
+    format!(
+        "{html}{}",
+        newer_sentinel(thread_id, messages.last().map(|m| m.id))
     )
 }
 
@@ -785,6 +809,10 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
         to,
         emojis,
         custom_emojis,
+        users,
+        threads,
+        selected_users,
+        selected_threads,
     } = context;
     let q = *q;
     let mode = *mode;
@@ -817,6 +845,35 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             all = selected("all"),
             custom_selected = selected("custom"),
             custom_dates = custom_dates,
+            user_options = users
+                .iter()
+                .filter(|user| user.role != "unverified")
+                .map(|user| format!(
+                    r#"<label><input type="checkbox" data-filter="user" value="{}"{}><span>{}</span></label>"#,
+                    user.id,
+                    if selected_users.contains(&user.id) { " checked" } else { "" },
+                    escape_html(&user.name)
+                ))
+                .collect::<String>(),
+            thread_options = threads
+                .iter()
+                .map(|thread| format!(
+                    r#"<label><input type="checkbox" data-filter="thread" value="{}"{}><span>{}</span></label>"#,
+                    thread.id,
+                    if selected_threads.contains(&thread.id) { " checked" } else { "" },
+                    escape_html(&thread.name)
+                ))
+                .collect::<String>(),
+            selected_users = selected_users
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            selected_threads = selected_threads
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
             results = render_search_results(results, q, mode, user, custom_emojis),
             emoji_catalog = emoji_catalog
         ),
@@ -832,6 +889,10 @@ pub struct SearchRenderContext<'a> {
     pub to: &'a str,
     pub emojis: &'a [Emoji],
     pub custom_emojis: &'a [Emoji],
+    pub users: &'a [User],
+    pub threads: &'a [Thread],
+    pub selected_users: &'a [i64],
+    pub selected_threads: &'a [i64],
 }
 
 #[cfg(test)]

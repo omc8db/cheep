@@ -8,7 +8,7 @@ function renderReactionChoices(popup,filter=''){
   const recent=new Set(recentReactions);
   const shown=emojiCatalog
     .filter(e=>e.name.toLowerCase().includes(term)||e.unicode?.includes(term))
-    .sort((a,b)=>Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
+    .sort((a,b)=>Number(Boolean(b.filename))-Number(Boolean(a.filename))||Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
   for(const emoji of shown.slice(0,100)){
     const button=document.createElement('button');
     button.type='button';button.className='reaction-choice';button.dataset.emojiId=emoji.id;

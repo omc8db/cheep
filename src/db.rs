@@ -519,9 +519,20 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
                         SELECT message_id FROM last_seen
                         WHERE last_seen.user_id = ?1
                           AND last_seen.thread_id = threads.id
-                    ), 0),
+                    ), 0)
+                AND EXISTS (
+                    SELECT 1 FROM messages
+                    WHERE messages.thread_id = threads.id
+                      AND messages.user_id != ?1
+                      AND messages.id > COALESCE((
+                        SELECT message_id FROM last_seen
+                        WHERE last_seen.user_id = ?1
+                          AND last_seen.thread_id = threads.id
+                      ), 0)
+                ),
                 (SELECT COUNT(*) FROM messages
                  WHERE messages.thread_id = threads.id
+                   AND messages.user_id != ?1
                    AND messages.id > COALESCE((
                         SELECT message_id FROM last_seen
                         WHERE last_seen.user_id = ?1
@@ -787,6 +798,104 @@ pub fn load_messages_before(
     let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     messages.reverse();
     Ok(messages)
+}
+
+pub fn load_messages_after(
+    db: &Connection,
+    user_id: i64,
+    thread_id: i64,
+    after: i64,
+    limit: i64,
+) -> rusqlite::Result<Vec<Message>> {
+    let mut messages = load_messages_for_range(
+        db,
+        user_id,
+        thread_id,
+        "messages.id > ?2",
+        "messages.id ASC",
+        after,
+        limit,
+    )?;
+    messages.sort_by_key(|message| message.id);
+    Ok(messages)
+}
+
+pub fn find_message_on_date(
+    db: &Connection,
+    thread_id: i64,
+    date: &str,
+) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT id FROM messages
+         WHERE thread_id = ?1 AND date(created_at) >= date(?2)
+         ORDER BY id ASC
+         LIMIT 1",
+        params![thread_id, date],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn load_messages_for_range(
+    db: &Connection,
+    user_id: i64,
+    thread_id: i64,
+    predicate: &str,
+    ordering: &str,
+    cursor: i64,
+    limit: i64,
+) -> rusqlite::Result<Vec<Message>> {
+    let sql = format!(
+        "SELECT messages.id, messages.user_id,
+                CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
+                users.picture, messages.created_at, messages.content, messages.attachments,
+                COALESCE((
+                    SELECT json_group_array(json_object(
+                        'emoji_id', emojis.id, 'name', emojis.name,
+                        'unicode', emojis.unicode, 'filename', emojis.filename,
+                        'count', reaction_counts.count,
+                        'reactors', (
+                            SELECT json_group_array(json_object('name', users.name, 'picture', users.picture))
+                            FROM reactions AS reactor_reactions
+                            JOIN users ON users.id = reactor_reactions.user_id
+                            WHERE reactor_reactions.message_id = messages.id
+                              AND reactor_reactions.emoji_id = reaction_counts.emoji_id
+                        ),
+                        'mine', CASE WHEN EXISTS(
+                            SELECT 1 FROM reactions AS mine_reactions
+                            WHERE mine_reactions.message_id = messages.id
+                              AND mine_reactions.emoji_id = reaction_counts.emoji_id
+                              AND mine_reactions.user_id = ?4
+                        ) THEN json('true') ELSE json('false') END
+                    ))
+                    FROM (
+                        SELECT emoji_id, COUNT(*) AS count FROM reactions
+                        WHERE message_id = messages.id GROUP BY emoji_id
+                    ) AS reaction_counts
+                    JOIN emojis ON emojis.id = reaction_counts.emoji_id
+                ), '[]')
+         FROM messages
+         LEFT JOIN users ON users.id = messages.user_id
+         WHERE messages.thread_id = ?1 AND {predicate}
+         ORDER BY {ordering}
+         LIMIT ?3"
+    );
+    let mut statement = db.prepare(&sql)?;
+    let rows = statement.query_map(params![thread_id, cursor, limit, user_id], |row| {
+        let attachments: String = row.get(6)?;
+        let reactions: String = row.get(7)?;
+        Ok(Message {
+            id: row.get(0)?,
+            author_id: row.get(1)?,
+            author_name: row.get(2)?,
+            author_picture: row.get(3)?,
+            created_at: row.get(4)?,
+            content: row.get(5)?,
+            attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+            reactions: serde_json::from_str(&reactions).unwrap_or_default(),
+        })
+    })?;
+    rows.collect()
 }
 
 pub fn load_message(
@@ -1315,10 +1424,11 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
     )?;
     if existing == 0 && !user_ids.is_empty() {
         for thread_id in 2..=12 {
-            for index in 0..80 {
+            for index in 0..2000 {
                 let content = messages[(thread_id as usize + index) % messages.len()];
                 let user_id = user_ids[(thread_id as usize + index) % user_ids.len()];
-                let offset = format!("-{} minutes", (thread_id * 15 + index as i64) * 7);
+                let minutes_ago = (1999 - index as i64) * 263;
+                let offset = format!("-{minutes_ago} minutes");
                 db.execute(
                     "INSERT INTO messages
                      (thread_id, user_id, content, created_at)
@@ -1367,16 +1477,27 @@ mod tests {
         };
         let db = open_database(&path, Some(&admin)).unwrap();
         let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let (other_id, _) = create_user(&db, "Other", "other@example.test", "hash").unwrap();
         let child = create_thread(&db, "Child", Some(1)).unwrap();
         let grandchild = create_thread(&db, "Grandchild", Some(child)).unwrap();
-        let first = insert_message(&db, child, user.id, "one").unwrap();
-        insert_message(&db, child, user.id, "two").unwrap();
+        let first = insert_message(&db, child, other_id, "one").unwrap();
+        insert_message(&db, child, user.id, "own post").unwrap();
+        insert_message(&db, child, other_id, "two").unwrap();
         mark_seen(&db, user.id, child, first).unwrap();
 
         let threads = load_threads(&db, user.id).unwrap();
         let child_state = threads.iter().find(|thread| thread.id == child).unwrap();
         assert!(child_state.unread);
         assert_eq!(child_state.unread_count, 1);
+        let own_thread = create_thread(&db, "Own posts", None).unwrap();
+        insert_message(&db, own_thread, user.id, "mine").unwrap();
+        let own_state = load_threads(&db, user.id)
+            .unwrap()
+            .into_iter()
+            .find(|thread| thread.id == own_thread)
+            .unwrap();
+        assert!(!own_state.unread);
+        assert_eq!(own_state.unread_count, 0);
 
         assert!(toggle_archive(&db, 1).unwrap());
         let threads = load_threads(&db, user.id).unwrap();
@@ -1387,6 +1508,37 @@ mod tests {
                 .unwrap()
                 .archived
         );
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn message_windows_paginate_in_both_directions() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-message-window-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let thread_id = create_thread(&db, "Long", None).unwrap();
+        let mut ids = Vec::new();
+        for index in 0..120 {
+            ids.push(insert_message(&db, thread_id, user.id, &format!("message {index}")).unwrap());
+        }
+        let target = load_messages(&db, user.id, thread_id, Some(ids[60]), 50).unwrap();
+        assert_eq!(target.len(), 50);
+        assert!(target.iter().any(|message| message.id == ids[60]));
+        let older = load_messages_before(&db, user.id, thread_id, target[0].id, 50).unwrap();
+        let newer = load_messages_after(&db, user.id, thread_id, target[49].id, 50).unwrap();
+        assert_eq!(older.len() as i64, target[0].id - ids[0]);
+        assert!(newer.len() <= 50);
+        assert!(older.iter().all(|message| message.id < target[0].id));
+        assert!(newer.iter().all(|message| message.id > target[49].id));
         drop(db);
         let _ = std::fs::remove_file(path);
     }

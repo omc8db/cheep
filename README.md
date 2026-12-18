@@ -23,6 +23,7 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 - [x] Unread message indicators and Mentions
 - [ ] User tag groups
 - [ ] Aarch64 cross-compilation
+- [ ] Docker images and release binaries
 - [ ] Benchmarking
 - [ ] Push Notifications
 - [ ] Progressive Web App

@@ -10,11 +10,27 @@
   --color-brand-700: #096248;
 }
 
+.messages-wrap {
+  @apply relative flex min-h-0 flex-1;
+}
+
+.jump-to-latest {
+  @apply absolute bottom-3 right-4 z-30 min-h-9 rounded-full border-brand-600 bg-brand-600 px-3 py-1 text-xs text-white shadow-lg hover:bg-brand-700;
+}
+
+.jump-to-latest[hidden] {
+  @apply hidden;
+}
+
 @layer base {
   :root {
     color-scheme: light;
     @apply font-sans text-slate-800 antialiased;
     font-size: 16px;
+  }
+
+  .theme-toggle {
+    @apply grid size-9 min-h-0 place-items-center rounded-full border-transparent bg-transparent p-0 text-base shadow-none hover:bg-white;
   }
 
   * {
@@ -216,6 +232,10 @@
     @apply flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900;
   }
 
+  .archived-scroll {
+    @apply max-h-48 overflow-y-auto pr-1;
+  }
+
   .thread-row {
     @apply relative flex min-h-9 items-center rounded-lg pr-1 transition-colors hover:bg-slate-50;
     padding-left: calc(var(--thread-depth) * 0.75rem);
@@ -251,17 +271,18 @@
   }
 
   .thread-row.muted > a {
-    @apply text-slate-400;
+    @apply text-slate-400 line-through;
   }
 
   .thread-actions {
-    @apply flex shrink-0 items-center gap-0.5 rounded-md bg-white/95 p-0.5 opacity-0 shadow-sm ring-1 ring-slate-200 transition-opacity;
+    @apply pointer-events-none absolute right-1 flex shrink-0 items-center gap-0.5 rounded-md bg-white/95 p-0.5 opacity-0 shadow-sm ring-1 ring-slate-200 transition-opacity;
   }
 
   .thread-row:hover .thread-actions,
   .thread-row:focus-within .thread-actions,
   .thread-actions:has(details[open]) {
     @apply opacity-100;
+    pointer-events: auto;
   }
 
   .thread-actions form {
@@ -327,6 +348,18 @@
 
   .chat-header h2 {
     @apply truncate text-base;
+  }
+
+  .rewind-form {
+    @apply ml-auto flex grid-cols-none items-center gap-2;
+  }
+
+  .rewind-form input {
+    @apply h-8 min-h-8 w-36 px-2 py-1 text-xs;
+  }
+
+  .rewind-form button {
+    @apply min-h-8 px-2 py-1 text-xs;
   }
 
   .mobile-thread-back,
@@ -522,7 +555,11 @@
   }
 
   .reaction-choice {
-    @apply flex min-h-9 w-full items-center justify-start gap-2 overflow-hidden whitespace-nowrap rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-slate-700 shadow-none hover:bg-slate-100;
+    @apply flex min-h-9 w-auto min-w-full items-center justify-start gap-2 whitespace-nowrap rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-slate-700 shadow-none hover:bg-slate-100;
+  }
+
+  .message-actions .reaction-choice {
+    @apply flex size-auto min-h-9 w-auto min-w-full p-2;
   }
 
   .reaction-choice img,
@@ -692,6 +729,31 @@
     @apply grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-2;
   }
 
+  .search-filter {
+    @apply relative;
+  }
+
+  .search-filter summary {
+    @apply flex min-h-10 cursor-pointer list-none items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm;
+  }
+
+  .search-filter-options {
+    @apply absolute right-0 top-[calc(100%+0.5rem)] z-40 grid max-h-64 min-w-56 gap-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+  }
+
+  .search-filter-options label {
+    @apply flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm hover:bg-slate-100;
+  }
+
+  .search-filter-options input {
+    @apply min-h-0 size-4 w-4;
+  }
+
+  html[data-theme="dark"] .search-filter summary,
+  html[data-theme="dark"] .search-filter-options {
+    @apply border-zinc-700 bg-zinc-900 text-zinc-100;
+  }
+
   .custom-dates {
     @apply col-span-full grid grid-cols-2 gap-2;
   }
@@ -853,6 +915,94 @@
 
 .message-new {
   animation: slide-in-bottom 0.15s ease-out;
+}
+
+@layer utilities {
+  html[data-theme="dark"] body {
+    @apply bg-slate-950 text-slate-200;
+  }
+
+  html[data-theme="dark"] .sidebar,
+  html[data-theme="dark"] .chat,
+  html[data-theme="dark"] .panel,
+  html[data-theme="dark"] .header-profile nav,
+  html[data-theme="dark"] .reaction-popup,
+  html[data-theme="dark"] .mention-popup,
+  html[data-theme="dark"] .thread-row details form,
+  html[data-theme="dark"] .new-thread form {
+    @apply border-slate-700 bg-slate-900;
+  }
+
+  html[data-theme="dark"] .brand,
+  html[data-theme="dark"] h1,
+  html[data-theme="dark"] h2,
+  html[data-theme="dark"] h3,
+  html[data-theme="dark"] .chat-header h2,
+  html[data-theme="dark"] .thread-row > a,
+  html[data-theme="dark"] .body,
+  html[data-theme="dark"] .header-profile summary {
+    @apply text-zinc-100;
+  }
+
+  html[data-theme="dark"] input,
+  html[data-theme="dark"] textarea,
+  html[data-theme="dark"] select,
+  html[data-theme="dark"] button,
+  html[data-theme="dark"] .composer-input {
+    @apply border-zinc-700 bg-zinc-900 text-zinc-100;
+  }
+
+  html[data-theme="dark"] .message:hover,
+  html[data-theme="dark"] .message:focus-within,
+  html[data-theme="dark"] .thread-row:hover,
+  html[data-theme="dark"] .reaction-choice:hover,
+  html[data-theme="dark"] .mention-choice:hover {
+    @apply bg-zinc-800;
+  }
+
+  html[data-theme="dark"] .chat-header,
+  html[data-theme="dark"] .composer,
+  html[data-theme="dark"] .sidebar-bottom,
+  html[data-theme="dark"] .composer-controls {
+    @apply border-zinc-800 bg-zinc-900;
+  }
+
+  html[data-theme="dark"] .thread-actions,
+  html[data-theme="dark"] .message-actions {
+    @apply border-zinc-700 bg-zinc-900 ring-zinc-700;
+  }
+
+  html[data-theme="dark"] .thread-row.current {
+    @apply bg-brand-700/30;
+  }
+
+  html[data-theme="dark"] .theme-toggle {
+    @apply text-zinc-100 hover:bg-zinc-800;
+  }
+
+  html[data-theme="dark"] .header-profile nav a,
+  html[data-theme="dark"] .header-profile nav button {
+    @apply text-zinc-100 hover:bg-zinc-800 hover:text-white;
+  }
+
+  html[data-theme="dark"] .thread-row.muted > a {
+    @apply text-zinc-500 line-through;
+  }
+
+  html[data-theme="dark"] body {
+    @apply bg-zinc-950 text-zinc-200;
+  }
+
+  html[data-theme="dark"] .sidebar,
+  html[data-theme="dark"] .chat,
+  html[data-theme="dark"] .panel,
+  html[data-theme="dark"] .header-profile nav,
+  html[data-theme="dark"] .reaction-popup,
+  html[data-theme="dark"] .mention-popup,
+  html[data-theme="dark"] .thread-row details form,
+  html[data-theme="dark"] .new-thread form {
+    @apply border-zinc-800 bg-zinc-900;
+  }
 }
 
 @keyframes mobile-thread-list-in {
