@@ -1,9 +1,18 @@
 <main class="app-shell">{header}<section class="panel page-panel"><div class="page-header"><h2>Search messages</h2></div>
 <form class="search-form" action="/search" method="get" hx-get="/search/results"
-hx-trigger="input changed delay:300ms, change changed delay:300ms" hx-target="#search-results" hx-sync="closest form:replace">
-<input name="q" type="search" value="{q}" placeholder="Search message bodies" aria-label="Search message bodies">
-<select name="mode" aria-label="Search mode"><option value="regex"{regex}>Regex</option><option value="fulltext"{fulltext}>Full text</option></select>
+hx-trigger="input changed delay:300ms, change changed delay:300ms, searchfilterchange" hx-target="#search-results" hx-sync="closest form:replace">
+<input class="search-query" name="q" type="search" value="{q}" placeholder="Search with a regular expression" aria-label="Search message bodies">
+<input type="hidden" name="user" value="{selected_users}">
+<details class="search-filter"><summary>Users</summary><div class="search-filter-options">
+<input class="search-filter-search" type="search" placeholder="Filter users" aria-label="Filter users">
+<label><input type="checkbox" data-select-all="user"><strong>Select all</strong></label>
+<div class="search-filter-items">{user_options}</div></div></details>
+<input type="hidden" name="thread" value="{selected_threads}">
+<details class="search-filter"><summary>Threads</summary><div class="search-filter-options">
+<input class="search-filter-search" type="search" placeholder="Filter threads" aria-label="Filter threads">
+<label><input type="checkbox" data-select-all="thread"><strong>Select all</strong></label>
+<div class="search-filter-items">{thread_options}</div></div></details>
 <select name="preset" aria-label="Date range" onchange="this.form.querySelector('.custom-dates')?.remove();this.value==='custom'&&this.form.insertAdjacentHTML('beforeend','<div class=custom-dates><input name=from type=date aria-label=From><input name=to type=date aria-label=To></div>')">
 <option value="30days"{days}>Last 30 days</option><option value="today"{today}>Today</option><option value="week"{week}>This week</option><option value="month"{month}>This month</option><option value="year"{year}>This year</option><option value="all"{all}>All time</option><option value="custom"{custom_selected}>Custom</option></select>
-{custom_dates}<input type="hidden" name="user" value="{selected_users}"><details class="search-filter"><summary>Users</summary><div class="search-filter-options">{user_options}</div></details><input type="hidden" name="thread" value="{selected_threads}"><details class="search-filter"><summary>Threads</summary><div class="search-filter-options">{thread_options}</div></details></form><div id="search-results" class="search-results">{results}</div>
+{custom_dates}</form><div id="search-results" class="search-results">{results}</div>
 <script id="emoji-catalog" type="application/json">{emoji_catalog}</script></section></main>

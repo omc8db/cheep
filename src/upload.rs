@@ -136,11 +136,11 @@ pub fn save_reaction_emoji(uploads_dir: &Path, name: &str, bytes: &[u8]) -> Resu
         .map_err(|_| "invalid image".to_owned())?;
     let directory = uploads_dir.join("reactions");
     fs::create_dir_all(&directory).map_err(|_| "could not create reaction directory".to_owned())?;
-    let filename = format!("{:032x}-{name}.jpg", rand::random::<u128>());
+    let filename = format!("{:032x}-{name}.png", rand::random::<u128>());
     image
         .thumbnail(128, 128)
-        .to_rgb8()
-        .save_with_format(directory.join(&filename), ImageFormat::Jpeg)
+        .to_rgba8()
+        .save_with_format(directory.join(&filename), ImageFormat::Png)
         .map_err(|_| "could not save reaction".to_owned())?;
     Ok(filename)
 }
@@ -231,6 +231,24 @@ mod tests {
         let saved = save_uploads(&directory, 42, &uploads).unwrap();
         assert_eq!(saved[0].filename, "notes.txt");
         assert_eq!(saved[1].filename, "notes-2.txt");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn custom_reactions_preserve_alpha_transparency() {
+        let directory =
+            std::env::temp_dir().join(format!("cheep-react-{}/", rand::random::<u128>()));
+        let image = image::RgbaImage::from_pixel(2, 2, image::Rgba([20, 40, 60, 0]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let filename = save_reaction_emoji(&directory, "clear", png.get_ref()).unwrap();
+        assert!(filename.ends_with(".png"));
+        let saved = image::open(directory.join("reactions").join(filename))
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(saved.get_pixel(0, 0)[3], 0);
         fs::remove_dir_all(directory).unwrap();
     }
 }

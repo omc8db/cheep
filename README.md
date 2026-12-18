@@ -7,7 +7,7 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 
 ## System Requirements
 
-* 40MB RAM
+* 64MB RAM
 * 15MB free disk space + room for image uploads
 * Probably a CPU
 * Reachable public IP if you want to put it on the internet

@@ -275,6 +275,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/messages/{id}/delete", post(chat::delete_message))
         .route("/messages/{id}/react", post(chat::react))
         .route("/threads/{id}/mute", post(chat::toggle_mute))
+        .route("/threads/{id}/rename", post(chat::rename_thread))
         .route("/threads/{id}/archive", post(chat::toggle_archive))
         .route("/threads/read", post(chat::mark_all_read))
         .route("/threads/archived", get(chat::archived_threads))
@@ -404,6 +405,26 @@ mod tests {
         assert_eq!(journal_mode, "wal");
         assert_eq!(synchronous, 1);
         assert_eq!(wal_autocheckpoint, 1000);
+        let system_id: i64 = db
+            .query_row(
+                "SELECT id FROM users WHERE email = 'system@localhost'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(system_id, 1);
+        let has_obsolete_schema: bool = db
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM pragma_table_info('messages') WHERE name = 'is_system'
+                 ) OR EXISTS(
+                    SELECT 1 FROM sqlite_master WHERE name = 'messages_fts'
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_obsolete_schema);
 
         drop(db);
         let _ = std::fs::remove_file(&path);

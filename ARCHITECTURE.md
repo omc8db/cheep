@@ -22,14 +22,16 @@ SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.sqlite3`.
 users(id, name, email UNIQUE, password_hash, picture, role, created_at)
 sessions(id PRIMARY KEY, user_id, expires_at)
 threads(id, name, parent_id, last_message_id, archived)
-messages(id, thread_id, user_id, created_at, content, attachments, is_system)
+messages(id, thread_id, user_id, created_at, content, attachments)
 emojis(id, name UNIQUE, unicode, filename)
 reactions(message_id, user_id, emoji_id)
 last_seen(user_id, thread_id, message_id, tagged)
 mutes(user_id, thread_id)
 ```
 
-`attachments` is a JSON array. `messages_fts` provides SQLite FTS5 search.
+User ID 1 is reserved for the system account. `attachments` is a JSON array.
+Message search is evaluated with SQLite date/user/thread filters followed by
+the configured Rust regular expression, without maintaining an FTS table.
 SQLite tuning settings are optimized to be performant and MicroSD card friendly on a pi
 by minimizing fsync calls, using a WAL and doing as much in RAM as possible.
 This was a deliberate tradeoff against possibly losing a few seconds of updates on power loss.
@@ -37,7 +39,7 @@ It's a casual chat app, it's fine.
 
 Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`
 Profile thumbnails use `profiles/{user_id}.jpg`
-custom emoji use `reactions/{name}.jpg`.
+custom emoji use transparent PNG files under `reactions/`.
 
 ## HTTP endpoints
 
@@ -51,7 +53,7 @@ custom emoji use `reactions/{name}.jpg`.
 | `GET` | `/users` | User list |
 | `POST` | `/users/{id}/kick` | Admin-only account removal |
 | `POST` | `/users/{id}/role` | Admin-only role change |
-| `POST` | `/threads` | Create a child thread |
+| `POST` | `/threads` | Create a top-level or child thread |
 | `GET` | `/threads/{id}` | Render a thread and recent messages |
 | `GET` | `/threads/{id}/messages` | Load older message fragments |
 | `POST` | `/threads/{id}/messages` | Store a message and uploads |

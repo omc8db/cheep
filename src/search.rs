@@ -18,7 +18,6 @@ use crate::{
 #[derive(Deserialize)]
 pub struct SearchQuery {
     q: Option<String>,
-    mode: Option<String>,
     from: Option<String>,
     to: Option<String>,
     preset: Option<String>,
@@ -26,20 +25,19 @@ pub struct SearchQuery {
     thread: Option<String>,
 }
 
-fn parse_ids(value: Option<&str>) -> Result<Vec<i64>, AppError> {
-    value
-        .map(|value| {
-            value
-                .split(',')
-                .filter(|item| !item.is_empty())
-                .map(|item| {
-                    item.parse::<i64>()
-                        .map_err(|_| AppError::bad_request("invalid search filter"))
-                })
-                .collect()
-        })
-        .transpose()
-        .map(Option::unwrap_or_default)
+fn parse_ids(value: Option<&str>) -> Result<Option<Vec<i64>>, AppError> {
+    match value {
+        None | Some("*") => Ok(None),
+        Some(value) => value
+            .split(',')
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                item.parse::<i64>()
+                    .map_err(|_| AppError::bad_request("invalid search filter"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+    }
 }
 
 fn parse_date(value: &str) -> Result<NaiveDate, AppError> {
@@ -79,12 +77,12 @@ fn search_regex(
     regex: &Regex,
     from: &str,
     to: &str,
-    users: &[i64],
-    threads: &[i64],
+    users: Option<&[i64]>,
+    threads: Option<&[i64]>,
 ) -> rusqlite::Result<Vec<SearchResult>> {
     let mut statement = db.prepare(
         "SELECT messages.id, messages.thread_id, threads.name,
-                messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
+                messages.user_id, COALESCE(users.name, 'System'),
                 users.picture, messages.created_at, messages.content,
                 messages.attachments,
                 COALESCE((
@@ -115,15 +113,28 @@ fn search_regex(
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.created_at >= ?1
            AND messages.created_at < date(?2, '+1 day')
-           AND (?3 = '[]' OR messages.user_id IN (SELECT value FROM json_each(?3)))
-           AND (?4 = '[]' OR messages.thread_id IN (SELECT value FROM json_each(?4)))
+           AND (?3 = 0 OR messages.user_id IN (SELECT value FROM json_each(?4)))
+           AND (?5 = 0 OR messages.thread_id IN (SELECT value FROM json_each(?6)))
          ORDER BY messages.id DESC
          LIMIT 100",
     )?;
-    let users = serde_json::to_string(users).unwrap_or_else(|_| "[]".into());
-    let threads = serde_json::to_string(threads).unwrap_or_else(|_| "[]".into());
+    let users_json = users
+        .map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".into()))
+        .unwrap_or_else(|| "[]".into());
+    let threads_json = threads
+        .map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".into()))
+        .unwrap_or_else(|| "[]".into());
+    let users_active = i64::from(users.is_some());
+    let threads_active = i64::from(threads.is_some());
     let rows = statement.query_map(
-        params![from, to, users, threads],
+        params![
+            from,
+            to,
+            users_active,
+            users_json,
+            threads_active,
+            threads_json
+        ],
         crate::db::search_result_from_row,
     )?;
     let mut results = Vec::new();
@@ -136,64 +147,6 @@ fn search_regex(
     Ok(results)
 }
 
-fn search_fulltext(
-    db: &rusqlite::Connection,
-    query: &str,
-    from: &str,
-    to: &str,
-    users: &[i64],
-    threads: &[i64],
-) -> rusqlite::Result<Vec<SearchResult>> {
-    let mut statement = db.prepare(
-        "SELECT messages.id, messages.thread_id, threads.name,
-                messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
-                users.picture, messages.created_at, messages.content,
-                messages.attachments,
-                COALESCE((
-                    SELECT json_group_array(json_object(
-                        'emoji_id', emojis.id, 'name', emojis.name,
-                        'unicode', emojis.unicode, 'filename', emojis.filename,
-                        'count', reaction_counts.count,
-                        'reactors', (
-                            SELECT json_group_array(json_object(
-                                'name', users.name,
-                                'picture', users.picture
-                            ))
-                            FROM reactions AS reactor_reactions
-                            JOIN users ON users.id = reactor_reactions.user_id
-                            WHERE reactor_reactions.message_id = messages.id
-                              AND reactor_reactions.emoji_id = reaction_counts.emoji_id
-                        )
-                    ))
-                    FROM (
-                        SELECT emoji_id, COUNT(*) AS count
-                        FROM reactions
-                        WHERE message_id = messages.id
-                        GROUP BY emoji_id
-                    ) AS reaction_counts
-                    JOIN emojis ON emojis.id = reaction_counts.emoji_id
-                ), '[]')
-         FROM messages_fts
-         JOIN messages ON messages.id = messages_fts.rowid
-         JOIN threads ON threads.id = messages.thread_id
-         LEFT JOIN users ON users.id = messages.user_id
-         WHERE messages_fts MATCH ?1
-           AND messages.created_at >= ?2
-           AND messages.created_at < date(?3, '+1 day')
-           AND (?4 = '[]' OR messages.user_id IN (SELECT value FROM json_each(?4)))
-           AND (?5 = '[]' OR messages.thread_id IN (SELECT value FROM json_each(?5)))
-         ORDER BY messages.id DESC
-         LIMIT 100",
-    )?;
-    let users = serde_json::to_string(users).unwrap_or_else(|_| "[]".into());
-    let threads = serde_json::to_string(threads).unwrap_or_else(|_| "[]".into());
-    let rows = statement.query_map(
-        params![query, from, to, users, threads],
-        crate::db::search_result_from_row,
-    )?;
-    rows.collect()
-}
-
 pub async fn search(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -204,22 +157,17 @@ pub async fn search(
     };
 
     let q = query.q.unwrap_or_default();
-    let mode = query.mode.unwrap_or_else(|| "regex".into());
     let preset = query.preset.unwrap_or_else(|| "30days".into());
     let (from, to) = resolve_range(&preset, query.from.as_deref(), query.to.as_deref())?;
     let selected_users = parse_ids(query.user.as_deref())?;
     let selected_threads = parse_ids(query.thread.as_deref())?;
-    if mode != "regex" && mode != "fulltext" {
-        return Err(AppError::bad_request("invalid search mode"));
-    }
     let results = run_search(
         &state,
         &q,
-        &mode,
         &from,
         &to,
-        &selected_users,
-        &selected_threads,
+        selected_users.as_deref(),
+        selected_threads.as_deref(),
     )
     .await?;
     let emojis = db_call(&state, db::load_emojis).await?;
@@ -232,7 +180,6 @@ pub async fn search(
         &html::SearchRenderContext {
             user: &user,
             q: &q,
-            mode: &mode,
             preset: &preset,
             from: &from,
             to: &to,
@@ -240,8 +187,8 @@ pub async fn search(
             custom_emojis: &custom_emojis,
             users: &users,
             threads: &threads,
-            selected_users: &selected_users,
-            selected_threads: &selected_threads,
+            selected_users: selected_users.as_deref(),
+            selected_threads: selected_threads.as_deref(),
         },
         &results,
     ))
@@ -257,7 +204,6 @@ pub async fn search_results(
         return Ok(Redirect::to("/").into_response());
     };
     let q = query.q.unwrap_or_default();
-    let mode = query.mode.unwrap_or_else(|| "regex".into());
     let preset = query.preset.unwrap_or_else(|| "30days".into());
     let (from, to) = resolve_range(&preset, query.from.as_deref(), query.to.as_deref())?;
     let selected_users = parse_ids(query.user.as_deref())?;
@@ -265,18 +211,16 @@ pub async fn search_results(
     let results = run_search(
         &state,
         &q,
-        &mode,
         &from,
         &to,
-        &selected_users,
-        &selected_threads,
+        selected_users.as_deref(),
+        selected_threads.as_deref(),
     )
     .await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
     Ok(Html(html::render_search_results(
         &results,
         &q,
-        &mode,
         &user,
         &custom_emojis,
     ))
@@ -286,40 +230,24 @@ pub async fn search_results(
 async fn run_search(
     state: &AppState,
     q: &str,
-    mode: &str,
     from: &str,
     to: &str,
-    users: &[i64],
-    threads: &[i64],
+    users: Option<&[i64]>,
+    threads: Option<&[i64]>,
 ) -> Result<Vec<SearchResult>, AppError> {
-    if mode != "regex" && mode != "fulltext" {
-        return Err(AppError::bad_request("invalid search mode"));
-    }
     if q.trim().is_empty() {
         return Ok(Vec::new());
     }
-    if mode == "regex" {
-        let regex = RegexBuilder::new(q)
-            .case_insensitive(true)
-            .build()
-            .map_err(|_| AppError::bad_request("invalid regular expression"))?;
-        let from = from.to_owned();
-        let to = to.to_owned();
-        let users = users.to_vec();
-        let threads = threads.to_vec();
-        db_call(state, move |db| {
-            search_regex(db, &regex, &from, &to, &users, &threads)
-        })
-        .await
-    } else {
-        let query = q.to_owned();
-        let from = from.to_owned();
-        let to = to.to_owned();
-        let users = users.to_vec();
-        let threads = threads.to_vec();
-        db_call(state, move |db| {
-            search_fulltext(db, &query, &from, &to, &users, &threads)
-        })
-        .await
-    }
+    let regex = RegexBuilder::new(q)
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| AppError::bad_request("invalid regular expression"))?;
+    let from = from.to_owned();
+    let to = to.to_owned();
+    let users = users.map(<[i64]>::to_vec);
+    let threads = threads.map(<[i64]>::to_vec);
+    db_call(state, move |db| {
+        search_regex(db, &regex, &from, &to, users.as_deref(), threads.as_deref())
+    })
+    .await
 }

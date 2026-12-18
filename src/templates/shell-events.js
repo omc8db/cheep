@@ -31,12 +31,37 @@ function initializeTheme(){
 }
 
 function initializeSearchFilters(){
-  document.querySelectorAll('.search-filter input[data-filter]').forEach(input=>{
-    input.addEventListener('change',()=>{
-      const type=input.dataset.filter;
-      const form=input.closest('form');
-      const values=[...form.querySelectorAll(`input[data-filter="${type}"]:checked`)].map(item=>item.value);
-      form.querySelector(`input[type=hidden][name="${type}"]`).value=values.join(',');
+  document.querySelectorAll('.search-filter').forEach(filter=>{
+    const items=[...filter.querySelectorAll('input[data-filter]')];
+    const type=items[0]?.dataset.filter;
+    const form=filter.closest('form');
+    const hidden=form?.querySelector(`input[type=hidden][name="${type}"]`);
+    const selectAll=filter.querySelector('[data-select-all]');
+    const search=filter.querySelector('.search-filter-search');
+    if(!items.length||!form||!hidden||!selectAll||!search)return;
+    const update=()=>{
+      const checked=items.filter(item=>item.checked);
+      selectAll.checked=checked.length===items.length;
+      selectAll.indeterminate=checked.length>0&&checked.length<items.length;
+      hidden.value=selectAll.checked?'*':checked.map(item=>item.value).join(',');
+      htmx.trigger(form,'searchfilterchange');
+    };
+    selectAll.checked=items.every(item=>item.checked);
+    selectAll.indeterminate=!selectAll.checked&&items.some(item=>item.checked);
+    items.forEach(input=>input.addEventListener('change',event=>{
+      event.stopPropagation();
+      update();
+    }));
+    selectAll.addEventListener('change',event=>{
+      event.stopPropagation();
+      items.forEach(input=>input.checked=selectAll.checked);
+      update();
+    });
+    search.addEventListener('input',()=>{
+      const term=search.value.toLocaleLowerCase();
+      items.forEach(input=>{
+        input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase().includes(term);
+      });
     });
   });
 }

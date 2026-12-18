@@ -27,6 +27,11 @@ pub struct ThreadForm {
 }
 
 #[derive(Deserialize)]
+pub struct RenameThreadForm {
+    name: String,
+}
+
+#[derive(Deserialize)]
 pub struct TargetQuery {
     message: Option<i64>,
     date: Option<String>,
@@ -145,6 +150,10 @@ pub async fn thread_page(
         db::load_messages(db, user.id, thread_id, query_message, 50)
     })
     .await?;
+    let last_read = db_call(&state, move |db| {
+        db::last_seen_message_id(db, user.id, thread_id)
+    })
+    .await?;
     let emojis = db_call(&state, db::load_emojis).await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
     let users = db_call(&state, db::load_users).await?;
@@ -171,6 +180,7 @@ pub async fn thread_page(
             &emojis,
             &custom_emojis,
             &users,
+            last_read,
         )
     } else {
         html::render_chat(
@@ -182,6 +192,7 @@ pub async fn thread_page(
             &emojis,
             &custom_emojis,
             &users,
+            last_read,
         )
     };
     Ok(Html(rendered).into_response())
@@ -207,6 +218,28 @@ pub async fn create_thread(
     }
     let name = name.to_owned();
     let thread_id = db_call(&state, move |db| db::create_thread(db, &name, form.parent)).await?;
+    let _ = state.thread_updates.send(());
+    Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
+}
+
+pub async fn rename_thread(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(thread_id): Path<i64>,
+    Form(form): Form<RenameThreadForm>,
+) -> Result<Response, AppError> {
+    let Some(_) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let name = form.name.trim();
+    if name.is_empty() || name.len() > 100 {
+        return Err(AppError::bad_request("invalid thread name"));
+    }
+    let name = name.to_owned();
+    let renamed = db_call(&state, move |db| db::rename_thread(db, thread_id, &name)).await?;
+    if !renamed {
+        return Err(AppError::not_found());
+    }
     let _ = state.thread_updates.send(());
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }

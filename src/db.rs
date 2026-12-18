@@ -126,7 +126,7 @@ pub fn open_database(
             || admin.name.len() > 100
             || !admin.email.trim().contains('@')
             || admin.email.trim().len() > 254
-            || admin.email.trim().eq_ignore_ascii_case("legacy@localhost")
+            || admin.email.trim().eq_ignore_ascii_case("system@localhost")
             || admin.password.len() < 8
             || admin.password.len() > 128
         {
@@ -166,7 +166,8 @@ pub fn open_database(
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
             parent_id INTEGER REFERENCES threads(id) ON DELETE SET NULL,
-            archived INTEGER NOT NULL DEFAULT 0
+            archived INTEGER NOT NULL DEFAULT 0,
+            last_message_id INTEGER REFERENCES messages(id)
         );
 
         CREATE TABLE IF NOT EXISTS emojis (
@@ -199,9 +200,6 @@ pub fn open_database(
             PRIMARY KEY (user_id, thread_id)
         );
 
-        INSERT OR IGNORE INTO threads (id, name, parent_id)
-        VALUES (1, 'General', NULL);
-
         CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY,
             thread_id INTEGER REFERENCES threads(id) ON DELETE CASCADE,
@@ -211,59 +209,13 @@ pub fn open_database(
             attachments TEXT NOT NULL DEFAULT '[]'
         );
 
-        ",
-    )?;
-
-    migrate_legacy_messages(&db)?;
-    migrate_legacy_users(&db)?;
-    migrate_legacy_last_seen(&db)?;
-    migrate_legacy_threads(&db)?;
-    migrate_system_messages(&db)?;
-    db.execute_batch(
-        "
         CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
         CREATE INDEX IF NOT EXISTS messages_created_at ON messages(created_at);
 
-        INSERT OR IGNORE INTO users (name, email, password_hash)
-        VALUES ('Legacy', 'legacy@localhost', '!');
-
-        UPDATE messages
-        SET thread_id = 1
-        WHERE thread_id IS NULL;
-
-        UPDATE messages
-        SET user_id = (SELECT id FROM users WHERE email = 'legacy@localhost')
-        WHERE user_id IS NULL AND is_system = 0;
-
-        UPDATE threads
-        SET last_message_id = (
-            SELECT MAX(id) FROM messages WHERE thread_id = threads.id
-        );
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-            content,
-            content='messages',
-            content_rowid='id'
-        );
-
-        CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
-            INSERT INTO messages_fts(rowid, content)
-            VALUES (new.id, new.content);
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
-            INSERT INTO messages_fts(messages_fts, rowid, content)
-            VALUES ('delete', old.id, old.content);
-        END;
-
-        CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE OF content ON messages BEGIN
-            INSERT INTO messages_fts(messages_fts, rowid, content)
-            VALUES ('delete', old.id, old.content);
-            INSERT INTO messages_fts(rowid, content)
-            VALUES (new.id, new.content);
-        END;
-
-        INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
+        INSERT OR IGNORE INTO users (id, name, email, password_hash, role)
+        VALUES (1, 'System', 'system@localhost', '!', 'system');
+        INSERT OR IGNORE INTO threads (id, name, parent_id)
+        VALUES (1, 'General', NULL);
         ",
     )?;
 
@@ -284,49 +236,6 @@ pub fn open_database(
     Ok(db)
 }
 
-fn migrate_system_messages(db: &Connection) -> rusqlite::Result<()> {
-    let columns = db
-        .prepare("PRAGMA table_info(messages)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !columns.iter().any(|name| name == "is_system") {
-        db.execute(
-            "ALTER TABLE messages ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    Ok(())
-}
-
-fn migrate_legacy_users(db: &Connection) -> rusqlite::Result<()> {
-    let columns = db
-        .prepare("PRAGMA table_info(users)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !columns.iter().any(|name| name == "role") {
-        db.execute(
-            "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'standard'",
-            [],
-        )?;
-    }
-
-    Ok(())
-}
-
-fn migrate_legacy_last_seen(db: &Connection) -> rusqlite::Result<()> {
-    let columns = db
-        .prepare("PRAGMA table_info(last_seen)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !columns.iter().any(|name| name == "tagged") {
-        db.execute(
-            "ALTER TABLE last_seen ADD COLUMN tagged INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    Ok(())
-}
-
 fn seed_standard_emojis(db: &Connection) -> rusqlite::Result<()> {
     let mut statement =
         db.prepare("INSERT OR IGNORE INTO emojis (name, unicode) VALUES (?1, ?2)")?;
@@ -334,54 +243,6 @@ fn seed_standard_emojis(db: &Connection) -> rusqlite::Result<()> {
         if let Some(name) = emoji.shortcode() {
             statement.execute(params![name, emoji.as_str()])?;
         }
-    }
-    Ok(())
-}
-
-fn migrate_legacy_messages(db: &Connection) -> rusqlite::Result<()> {
-    let columns = db
-        .prepare("PRAGMA table_info(messages)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-
-    if !columns.iter().any(|name| name == "thread_id") {
-        db.execute(
-            "ALTER TABLE messages ADD COLUMN thread_id INTEGER REFERENCES threads(id)",
-            [],
-        )?;
-    }
-
-    if !columns.iter().any(|name| name == "user_id") {
-        db.execute(
-            "ALTER TABLE messages ADD COLUMN user_id INTEGER REFERENCES users(id)",
-            [],
-        )?;
-    }
-    if !columns.iter().any(|name| name == "attachments") {
-        db.execute(
-            "ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'",
-            [],
-        )?;
-    }
-    Ok(())
-}
-
-fn migrate_legacy_threads(db: &Connection) -> rusqlite::Result<()> {
-    let columns = db
-        .prepare("PRAGMA table_info(threads)")?
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !columns.iter().any(|name| name == "last_message_id") {
-        db.execute(
-            "ALTER TABLE threads ADD COLUMN last_message_id INTEGER REFERENCES messages(id)",
-            [],
-        )?;
-    }
-    if !columns.iter().any(|name| name == "archived") {
-        db.execute(
-            "ALTER TABLE threads ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
     }
     Ok(())
 }
@@ -428,7 +289,7 @@ pub fn create_user(
 
 fn insert_system_message(db: &Connection, content: &str) -> rusqlite::Result<i64> {
     db.execute(
-        "INSERT INTO messages (thread_id, content, is_system) VALUES (1, ?1, 1)",
+        "INSERT INTO messages (thread_id, user_id, content) VALUES (1, 1, ?1)",
         [content],
     )?;
     let id = db.last_insert_rowid();
@@ -662,6 +523,13 @@ pub fn create_thread(db: &Connection, name: &str, parent_id: Option<i64>) -> rus
     Ok(db.last_insert_rowid())
 }
 
+pub fn rename_thread(db: &Connection, thread_id: i64, name: &str) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "UPDATE threads SET name = ?1 WHERE id = ?2",
+        params![name, thread_id],
+    )? == 1)
+}
+
 pub fn load_messages(
     db: &Connection,
     user_id: i64,
@@ -670,7 +538,7 @@ pub fn load_messages(
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
     let mut statement = db.prepare(
-        "SELECT messages.id, messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
+        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'System'),
                 users.picture,
                 messages.created_at, messages.content, messages.attachments,
                 COALESCE((
@@ -740,7 +608,7 @@ pub fn load_messages_before(
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
     let mut statement = db.prepare(
-        "SELECT messages.id, messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
+        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'System'),
                 users.picture,
                 messages.created_at, messages.content, messages.attachments,
                 COALESCE((
@@ -847,7 +715,7 @@ fn load_messages_for_range(
 ) -> rusqlite::Result<Vec<Message>> {
     let sql = format!(
         "SELECT messages.id, messages.user_id,
-                CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
+                COALESCE(users.name, 'System'),
                 users.picture, messages.created_at, messages.content, messages.attachments,
                 COALESCE((
                     SELECT json_group_array(json_object(
@@ -904,7 +772,7 @@ pub fn load_message(
     message_id: i64,
 ) -> rusqlite::Result<Option<Message>> {
     db.query_row(
-        "SELECT messages.id, messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
+        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'System'),
                 users.picture,
                 messages.created_at, messages.content, messages.attachments,
                 COALESCE((
@@ -1088,6 +956,21 @@ pub fn mark_seen(
     Ok(())
 }
 
+pub fn last_seen_message_id(
+    db: &Connection,
+    user_id: i64,
+    thread_id: i64,
+) -> rusqlite::Result<i64> {
+    db.query_row(
+        "SELECT COALESCE(message_id, 0) FROM last_seen
+         WHERE user_id = ?1 AND thread_id = ?2",
+        params![user_id, thread_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|value| value.unwrap_or(0))
+}
+
 pub fn mark_all_seen(db: &Connection, user_id: i64) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO last_seen (user_id, thread_id, message_id, tagged)
@@ -1141,7 +1024,7 @@ pub fn toggle_archive(db: &Connection, thread_id: i64) -> rusqlite::Result<bool>
 pub fn load_users(db: &Connection) -> rusqlite::Result<Vec<User>> {
     let mut statement = db.prepare(
         "SELECT id, name, password_hash, picture, role, email
-         FROM users WHERE email != 'legacy@localhost'
+         FROM users WHERE id != 1
          ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END, name COLLATE NOCASE, id",
     )?;
     let rows = statement.query_map([], |row| {
@@ -1412,7 +1295,7 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
     let user_ids = db
         .prepare(
             "SELECT id FROM users
-             WHERE email != 'legacy@localhost'
+             WHERE id != 1
              ORDER BY id",
         )?
         .query_map([], |row| row.get::<_, i64>(0))?

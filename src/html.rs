@@ -27,6 +27,22 @@ fn picture_url(path: &str) -> String {
     }
 }
 
+fn avatar_html(name: &str, picture: Option<&str>, class: &str) -> String {
+    picture
+        .map(|path| {
+            format!(
+                r#"<img class="{class}" src="{}" alt="">"#,
+                escape_html(&picture_url(path))
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                r#"<span class="{class} profile-fallback" aria-hidden="true">{}</span>"#,
+                escape_html(&name.chars().next().unwrap_or('?').to_string())
+            )
+        })
+}
+
 fn shell(title: &str, body: String) -> String {
     let scripts = format!(
         include_str!("templates/shell-scripts.html"),
@@ -43,16 +59,7 @@ fn shell(title: &str, body: String) -> String {
 }
 
 fn header(user: &User) -> String {
-    let picture = user
-        .picture
-        .as_deref()
-        .map(|p| format!(r#"<img src="{}" alt="">"#, escape_html(&picture_url(p))))
-        .unwrap_or_else(|| {
-            format!(
-                r#"<span class="profile-fallback" aria-hidden="true">{}</span>"#,
-                escape_html(&user.name.chars().next().unwrap_or('c').to_string())
-            )
-        });
+    let picture = avatar_html(&user.name, user.picture.as_deref(), "header-avatar");
     format!(
         include_str!("templates/header.html"),
         quick = quick_search(),
@@ -300,23 +307,11 @@ pub fn syntect_css() -> String {
     css_for_theme_with_class_style(theme, ClassStyle::Spaced).unwrap_or_default()
 }
 
-fn highlight_regex(query: &str, mode: &str) -> Option<Regex> {
-    let pattern = if mode == "fulltext" {
-        query
-            .split_whitespace()
-            .filter(|term| !matches!(*term, "AND" | "OR" | "NOT"))
-            .collect::<Vec<_>>()
-            .join("|")
-    } else {
-        query.to_owned()
-    };
-    if pattern.is_empty() {
+fn highlight_regex(query: &str, _mode: &str) -> Option<Regex> {
+    if query.is_empty() {
         return None;
     }
-    RegexBuilder::new(&pattern)
-        .case_insensitive(true)
-        .build()
-        .ok()
+    RegexBuilder::new(query).case_insensitive(true).build().ok()
 }
 
 fn highlight_html(html: &str, regex: &Regex) -> String {
@@ -357,12 +352,7 @@ fn reaction_html(message: &Message) -> String {
                 })
                 .unwrap_or_default();
             let reactors = reaction.reactors.iter().map(|reactor| {
-                let picture = reactor.picture.as_deref().map(|path| {
-                    format!(
-                        r#"<img class="reactor-avatar" src="{}" alt="">"#,
-                        escape_html(&picture_url(path))
-                    )
-                }).unwrap_or_default();
+                let picture = avatar_html(&reactor.name, reactor.picture.as_deref(), "reactor-avatar");
                 format!(
                     r#"<span class="reactor">{picture}<span>{}</span></span>"#,
                     escape_html(&reactor.name)
@@ -370,9 +360,10 @@ fn reaction_html(message: &Message) -> String {
             }).collect::<String>();
             let mine = if reaction.mine { " mine" } else { "" };
             format!(
-                r#"<span class="reaction{mine}" tabindex="0" data-emoji-id="{emoji_id}" data-message-id="{message_id}">{icon} {count}<span class="reactor-popup">{reactors}</span></span>"#,
+                r#"<span class="reaction{mine}" tabindex="0" data-emoji-id="{emoji_id}" data-message-id="{message_id}">{icon} {count}<span class="reactor-popup"><span class="reactor-reaction"><span class="reactor-reaction-icon">{icon}</span><strong>:{name}:</strong></span>{reactors}</span></span>"#,
                 emoji_id = reaction.emoji_id,
                 message_id = message.id,
+                name = escape_html(&reaction.name),
                 count = reaction.count
             )
         })
@@ -407,11 +398,11 @@ fn message_html_inner(
     highlight: Option<(&str, &str)>,
     new_message: bool,
 ) -> String {
-    let picture = message
-        .author_picture
-        .as_deref()
-        .map(|p| format!(r#"<img src="{}" alt="">"#, escape_html(&picture_url(p))))
-        .unwrap_or_default();
+    let picture = avatar_html(
+        &message.author_name,
+        message.author_picture.as_deref(),
+        "message-avatar-image",
+    );
     let edit = if message.author_id == Some(user.id) {
         format!(
             r##"<a href="/messages/{id}/edit" title="Edit" hx-get="/messages/{id}/edit"
@@ -506,6 +497,7 @@ pub fn render_chat(
     emojis: &[Emoji],
     custom_emojis: &[Emoji],
     users: &[User],
+    last_read: i64,
 ) -> String {
     let layout = render_chat_layout(
         user,
@@ -516,6 +508,7 @@ pub fn render_chat(
         emojis,
         custom_emojis,
         users,
+        last_read,
     );
     shell(
         &thread.name,
@@ -536,6 +529,7 @@ pub fn render_chat_layout(
     emojis: &[Emoji],
     custom_emojis: &[Emoji],
     users: &[User],
+    last_read: i64,
 ) -> String {
     let emoji_catalog = serde_json::to_string(emojis).unwrap_or_else(|_| "[]".into());
     let user_catalog = serde_json::to_string(
@@ -551,24 +545,24 @@ pub fn render_chat_layout(
             .collect::<Vec<_>>(),
     )
     .unwrap_or_else(|_| "[]".into());
-    let composer_picture = user
-        .picture
-        .as_deref()
-        .map(|p| {
-            format!(
-                r#"<img class="composer-picture" src="{}" alt="">"#,
-                escape_html(&picture_url(p))
-            )
-        })
-        .unwrap_or_else(|| {
-            format!(
-                r#"<span class="composer-picture profile-fallback" aria-hidden="true">{}</span>"#,
-                escape_html(&user.name.chars().next().unwrap_or('c').to_string())
-            )
-        });
+    let composer_picture = avatar_html(&user.name, user.picture.as_deref(), "composer-picture");
     let message_html = messages
         .iter()
-        .map(|m| message_html(m, user, custom_emojis, target == Some(m.id)))
+        .map(|message| {
+            let rendered = message_html(
+                message,
+                user,
+                custom_emojis,
+                target == Some(message.id),
+            );
+            if last_read == message.id {
+                format!(
+                    r#"{rendered}<div class="last-read-rule" role="separator"><span>Last read</span></div>"#
+                )
+            } else {
+                rendered
+            }
+        })
         .collect::<String>();
     let oldest = messages.first().map(|m| m.id);
     let composer_script = format!(
@@ -631,13 +625,13 @@ pub fn render_settings(user: &User, error: Option<&str>) -> String {
     let picture = user
         .picture
         .as_deref()
-        .map(|p| {
+        .map(|path| {
             format!(
-                r#"<img src="{}" alt="Profile picture">"#,
-                escape_html(&picture_url(p))
+                r#"<img class="settings-avatar" src="{}" alt="Profile picture">"#,
+                escape_html(&picture_url(path))
             )
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| avatar_html(&user.name, None, "settings-avatar"));
     shell(
         "Settings",
         format!(
@@ -654,16 +648,7 @@ pub fn render_users(user: &User, users: &[User]) -> String {
     let rows = users
         .iter()
         .map(|u| {
-            let avatar = u
-                .picture
-                .as_deref()
-                .map(|p| {
-                    format!(
-                        r#"<img class="avatar" src="{}" alt="">"#,
-                        escape_html(&picture_url(p))
-                    )
-                })
-                .unwrap_or_else(|| r#"<span class="avatar avatar-placeholder"></span>"#.into());
+            let avatar = avatar_html(&u.name, u.picture.as_deref(), "avatar");
             let actions = if user.role == "admin" && u.id != user.id {
                 let (role, label, icon) = match u.role.as_str() {
                     "unverified" => ("standard", "Approve account", "✓"),
@@ -772,7 +757,6 @@ pub fn render_edit_fragment(user: &User, message: &Message) -> String {
 pub fn render_search_results(
     results: &[SearchResult],
     query: &str,
-    mode: &str,
     user: &User,
     custom_emojis: &[Emoji],
 ) -> String {
@@ -784,7 +768,7 @@ pub fn render_search_results(
                 user,
                 custom_emojis,
                 false,
-                Some((query, mode)),
+                Some((query, "regex")),
                 false,
             );
             format!(
@@ -803,7 +787,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
     let SearchRenderContext {
         user,
         q,
-        mode,
         preset,
         from,
         to,
@@ -815,7 +798,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
         selected_threads,
     } = context;
     let q = *q;
-    let mode = *mode;
     let preset = *preset;
     let from = *from;
     let to = *to;
@@ -835,8 +817,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             include_str!("templates/search.html"),
             header = header(user),
             q = escape_html(q),
-            regex = if mode == "regex" { " selected" } else { "" },
-            fulltext = if mode == "fulltext" { " selected" } else { "" },
             days = selected("30days"),
             today = selected("today"),
             week = selected("week"),
@@ -851,7 +831,7 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
                 .map(|user| format!(
                     r#"<label><input type="checkbox" data-filter="user" value="{}"{}><span>{}</span></label>"#,
                     user.id,
-                    if selected_users.contains(&user.id) { " checked" } else { "" },
+                    if selected_users.is_none_or(|ids| ids.contains(&user.id)) { " checked" } else { "" },
                     escape_html(&user.name)
                 ))
                 .collect::<String>(),
@@ -860,21 +840,13 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
                 .map(|thread| format!(
                     r#"<label><input type="checkbox" data-filter="thread" value="{}"{}><span>{}</span></label>"#,
                     thread.id,
-                    if selected_threads.contains(&thread.id) { " checked" } else { "" },
+                    if selected_threads.is_none_or(|ids| ids.contains(&thread.id)) { " checked" } else { "" },
                     escape_html(&thread.name)
                 ))
                 .collect::<String>(),
-            selected_users = selected_users
-                .iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
-            selected_threads = selected_threads
-                .iter()
-                .map(i64::to_string)
-                .collect::<Vec<_>>()
-                .join(","),
-            results = render_search_results(results, q, mode, user, custom_emojis),
+            selected_users = selected_users.map(|ids| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "*".into()),
+            selected_threads = selected_threads.map(|ids| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "*".into()),
+            results = render_search_results(results, q, user, custom_emojis),
             emoji_catalog = emoji_catalog
         ),
     )
@@ -883,7 +855,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
 pub struct SearchRenderContext<'a> {
     pub user: &'a User,
     pub q: &'a str,
-    pub mode: &'a str,
     pub preset: &'a str,
     pub from: &'a str,
     pub to: &'a str,
@@ -891,8 +862,8 @@ pub struct SearchRenderContext<'a> {
     pub custom_emojis: &'a [Emoji],
     pub users: &'a [User],
     pub threads: &'a [Thread],
-    pub selected_users: &'a [i64],
-    pub selected_threads: &'a [i64],
+    pub selected_users: Option<&'a [i64]>,
+    pub selected_threads: Option<&'a [i64]>,
 }
 
 #[cfg(test)]
