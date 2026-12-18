@@ -1,6 +1,6 @@
-<main>{header}<section class="panel"><h2>Profile</h2>{error}{picture}<form action="/settings/profile" method="post" enctype="multipart/form-data"><input name="name" required maxlength="100" value="{name}"><input name="picture" type="file" accept="image/*"><button>Save profile</button></form>
-<h2>Change password</h2><form action="/settings/password" method="post">
-<label>Current password<input name="current_password" type="password" required></label>
-<label>New password<input name="new_password" type="password" required minlength="8" maxlength="128"></label>
-<label>Confirm new password<input name="password_confirm" type="password" required minlength="8" maxlength="128"></label>
-<button>Change password</button></form></section></main>
+<main class="app-shell">{header}<section class="panel page-panel settings-panel">{error}<section class="settings-section"><h2>Profile</h2><div class="profile-picture">{picture}</div><form action="/settings/profile" method="post" enctype="multipart/form-data"><label class="field"><span>Display name</span><input name="name" required maxlength="100" value="{name}"></label><label class="field"><span>Profile picture</span><input name="picture" type="file" accept="image/*"></label><button>Save profile</button></form></section>
+<section class="settings-section"><h2>Change password</h2><form action="/settings/password" method="post">
+<label class="field"><span>Current password</span><input name="current_password" type="password" autocomplete="current-password" required></label>
+<label class="field"><span>New password</span><input name="new_password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+<label class="field"><span>Confirm new password</span><input name="password_confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+<button>Change password</button></form></section></section></main>

@@ -1,11 +1,11 @@
-<main hx-ext="sse" sse-connect="/events?thread_id={id}">{header}<div class="layout"><aside class="sidebar"><h2>Threads</h2>
+<main class="app-shell" hx-ext="sse" sse-connect="/events?thread_id={id}">{header}<div class="layout"><aside class="sidebar"><h2 class="section-heading">Threads</h2>
 <div id="thread-list" sse-swap="thread-list" hx-swap="innerHTML">{thread_list}</div>
-</aside><section class="chat"><h2>{name}</h2>
+</aside><section class="chat" aria-label="{name} conversation"><div class="chat-header"><h2>{name}</h2></div>
 <div id="messages" sse-swap="message" hx-swap="beforeend transition:true">{messages}{older}</div>
 <form class="composer" action="/threads/{id}/messages" method="post" enctype="multipart/form-data"
-hx-post="/threads/{id}/messages" hx-swap="none" hx-on::after-request="this.reset(); resize()">
+hx-post="/threads/{id}/messages" hx-swap="none" hx-on::after-request="clearComposer()">
 {composer_picture}
-<textarea name="message" rows="1" maxlength="4096" placeholder="Write a message"></textarea>
+<textarea name="message" rows="1" maxlength="4096" placeholder="Message {name}" aria-label="Message {name}"></textarea>
 <div class="attachment-preview"></div>
-<div class="overlay"><label title="Attach file">＋<input type="file" name="files" multiple></label><button title="Send">Send</button></div>
+<div class="overlay"><label title="Attach file" aria-label="Attach file">+<input type="file" name="files" multiple></label><button title="Send message">Send</button></div>
 </form></section></div><script id="emoji-catalog" type="application/json">{emoji_catalog}</script>{target_script}{composer_script}</main>

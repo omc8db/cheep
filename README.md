@@ -29,10 +29,19 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 
 ## Build
 
-Requires Rust with Cargo.
+Requires Rust with Cargo. The UI stylesheet is precompiled with Tailwind CSS
+and embedded in the Rust binary, so Tailwind is not needed to run Cheep.
 
 ```sh
 cargo build --release
+```
+
+To rebuild the stylesheet after editing `src/templates/tailwind.css` or the
+HTML templates, install the UI development dependencies and run:
+
+```sh
+npm install
+npm run build:css
 ```
 
 The release binary is `target/release/cheep`. 

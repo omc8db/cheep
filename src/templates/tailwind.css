@@ -1,0 +1,821 @@
+@import "tailwindcss";
+@source "./*.html";
+
+@theme {
+  --font-sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-brand-50: #eefbf7;
+  --color-brand-100: #d6f5eb;
+  --color-brand-500: #15936f;
+  --color-brand-600: #0d7b5d;
+  --color-brand-700: #096248;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    @apply font-sans text-slate-800 antialiased;
+    font-size: 16px;
+  }
+
+  * {
+    @apply box-border;
+  }
+
+  body {
+    @apply m-0 min-h-dvh overflow-y-auto bg-slate-100 text-slate-800;
+  }
+
+  a {
+    @apply text-brand-700 no-underline transition-colors hover:text-brand-600;
+  }
+
+  button,
+  input,
+  textarea,
+  select {
+    @apply font-[inherit];
+  }
+
+  button,
+  summary,
+  label[for] {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button {
+    @apply inline-flex min-h-10 cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-slate-400 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  input,
+  textarea,
+  select {
+    @apply min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition placeholder:text-slate-400 focus:border-brand-500 focus:ring-2 focus:ring-brand-100;
+  }
+
+  textarea {
+    @apply resize-y leading-relaxed;
+  }
+
+  form {
+    @apply grid gap-3;
+  }
+
+  h1,
+  h2,
+  h3 {
+    @apply m-0 font-semibold tracking-tight text-slate-950;
+  }
+
+  mark {
+    @apply rounded bg-amber-200 px-0.5 text-slate-950;
+  }
+}
+
+@layer components {
+  main {
+    @apply mx-auto w-full max-w-[90rem];
+  }
+
+  .app-shell {
+    @apply flex h-dvh flex-col gap-3 overflow-hidden px-4 py-3 sm:px-5;
+  }
+
+  .app-header {
+    @apply grid min-h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4;
+  }
+
+  .brand {
+    @apply flex items-center gap-2 text-slate-950 hover:text-slate-950;
+  }
+
+  .brand-mark {
+    @apply grid size-9 place-items-center rounded-xl bg-brand-600 text-xl text-white shadow-sm;
+  }
+
+  .brand h1 {
+    @apply text-lg;
+  }
+
+  .header-actions {
+    @apply flex items-center justify-end gap-2;
+  }
+
+  .header-link {
+    @apply rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-white hover:text-slate-950;
+  }
+
+  .quick-search-wrap {
+    @apply relative mx-auto w-full max-w-md;
+  }
+
+  .quick-search {
+    @apply block;
+  }
+
+  .quick-search input {
+    @apply h-10 bg-white/80 pr-10 text-sm;
+  }
+
+  #quick-results {
+    @apply absolute right-0 top-[calc(100%+0.5rem)] z-50 max-h-[70dvh] w-[min(38rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+    animation: fade-in 0.15s ease;
+  }
+
+  #quick-results:empty {
+    @apply hidden;
+  }
+
+  .header-profile {
+    @apply relative shrink-0;
+  }
+
+  .header-profile summary {
+    @apply flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-full border border-transparent p-1 pr-2 text-sm font-semibold text-slate-700 transition hover:border-slate-200 hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500;
+  }
+
+  .header-profile summary::-webkit-details-marker,
+  .thread-row summary::-webkit-details-marker,
+  .reaction-picker summary::-webkit-details-marker,
+  .archived-section summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .header-profile img,
+  .profile-fallback {
+    @apply size-8 shrink-0 rounded-full object-cover;
+  }
+
+  .profile-fallback {
+    @apply grid place-items-center bg-brand-100 text-xs font-bold uppercase text-brand-700;
+  }
+
+  .header-profile nav {
+    @apply absolute right-0 top-[calc(100%+0.5rem)] z-40 grid min-w-44 gap-1 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl;
+  }
+
+  .header-profile nav a,
+  .header-profile nav button {
+    @apply flex min-h-9 w-full items-center justify-start rounded-lg border-0 bg-transparent px-3 py-2 text-left text-sm font-medium text-slate-700 shadow-none hover:bg-slate-100 hover:text-slate-950;
+  }
+
+  .layout {
+    @apply grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-3;
+  }
+
+  .sidebar,
+  .chat,
+  .panel {
+    @apply rounded-2xl border border-slate-200 bg-white shadow-sm;
+  }
+
+  .sidebar {
+    @apply flex min-h-0 flex-col overflow-hidden p-3;
+  }
+
+  .section-heading {
+    @apply px-2 pb-2 text-xs font-semibold uppercase tracking-[0.12em] text-slate-500;
+  }
+
+  #thread-list {
+    @apply flex min-h-0 flex-1 flex-col;
+  }
+
+  .thread-scroll {
+    @apply min-h-0 flex-1 overflow-y-auto pr-1;
+  }
+
+  .sidebar-bottom {
+    @apply mt-2 shrink-0 border-t border-slate-100 pt-2;
+  }
+
+  .sidebar-bottom > form button {
+    @apply mt-2 w-full;
+  }
+
+  .archived-section summary {
+    @apply flex cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900;
+  }
+
+  .thread-row {
+    @apply relative flex min-h-9 items-center rounded-lg pr-1 transition-colors hover:bg-slate-50;
+  }
+
+  .thread-row > a {
+    @apply flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-2 py-2 text-sm font-medium text-slate-700;
+  }
+
+  .thread-row > a::before {
+    content: "#";
+    @apply shrink-0 text-slate-400;
+  }
+
+  .thread-row.current {
+    @apply bg-brand-50;
+  }
+
+  .thread-row.current > a {
+    @apply font-semibold text-brand-700;
+  }
+
+  .thread-row.unread > a {
+    @apply font-bold text-slate-950;
+  }
+
+  .thread-row.muted > a {
+    @apply text-slate-400;
+  }
+
+  .thread-actions {
+    @apply absolute right-1 flex items-center gap-0.5 rounded-md bg-white/95 p-0.5 opacity-0 shadow-sm ring-1 ring-slate-200 transition-opacity;
+  }
+
+  .thread-row:hover .thread-actions,
+  .thread-row:focus-within .thread-actions,
+  .thread-actions:has(details[open]) {
+    @apply opacity-100;
+  }
+
+  .thread-actions form {
+    @apply block;
+  }
+
+  .thread-actions button,
+  .thread-actions summary {
+    @apply grid size-7 min-h-0 cursor-pointer list-none place-items-center rounded-md border-0 bg-transparent p-0 text-xs text-slate-600 shadow-none hover:bg-slate-100 hover:text-slate-950;
+  }
+
+  .thread-row details {
+    @apply relative;
+  }
+
+  .thread-row details form {
+    @apply absolute left-auto right-0 top-8 z-30 w-56 gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xl;
+  }
+
+  .tag-pip {
+    @apply mr-0.5 size-1.5 shrink-0 rounded-full bg-rose-500;
+  }
+
+  .tagged-mention {
+    @apply rounded bg-rose-50 px-1 font-semibold text-rose-700;
+  }
+
+  .chat {
+    @apply flex min-h-0 flex-col overflow-hidden;
+  }
+
+  .chat-header {
+    @apply flex min-h-14 shrink-0 items-center border-b border-slate-100 px-5;
+  }
+
+  .chat-header h2 {
+    @apply truncate text-base;
+  }
+
+  #messages {
+    @apply min-h-0 flex-1 scroll-smooth overflow-y-auto px-3 py-3 sm:px-5;
+    overscroll-behavior: contain;
+  }
+
+  .message {
+    @apply relative grid grid-cols-[2.5rem_minmax(0,1fr)] gap-3 rounded-xl px-2 py-2.5 transition-colors sm:px-3;
+  }
+
+  .message:hover,
+  .message:focus-within {
+    @apply bg-slate-50;
+  }
+
+  .message.target {
+    @apply bg-amber-50 ring-1 ring-amber-300;
+  }
+
+  .message-avatar {
+    @apply pt-0.5;
+  }
+
+  .message-avatar img {
+    @apply size-10 rounded-full bg-slate-100 object-cover;
+  }
+
+  .message-avatar:empty::after {
+    content: "";
+    @apply block size-10 rounded-full bg-gradient-to-br from-slate-200 to-slate-300;
+  }
+
+  .message-main {
+    @apply min-w-0;
+  }
+
+  .author {
+    @apply mb-1 flex min-h-5 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm;
+  }
+
+  .author strong {
+    @apply text-slate-900;
+  }
+
+  .author time {
+    @apply text-xs font-normal text-slate-400;
+  }
+
+  .username {
+    @apply min-h-0 border-0 bg-transparent p-0 text-left text-sm font-semibold text-slate-900 shadow-none hover:bg-transparent hover:text-brand-700;
+  }
+
+  .body {
+    @apply max-w-[72rem] overflow-hidden text-[0.9375rem] leading-6 text-slate-700;
+    overflow-wrap: anywhere;
+  }
+
+  .body > *:first-child {
+    @apply mt-0;
+  }
+
+  .body > *:last-child {
+    @apply mb-0;
+  }
+
+  .body p {
+    @apply my-1;
+  }
+
+  .body a {
+    @apply font-medium underline decoration-brand-500/30 underline-offset-2;
+  }
+
+  .body ul {
+    @apply my-2 list-disc pl-6;
+  }
+
+  .body ol {
+    @apply my-2 list-decimal pl-6;
+  }
+
+  .body blockquote {
+    @apply my-2 border-l-2 border-slate-300 pl-4 text-slate-500;
+  }
+
+  .body code {
+    @apply rounded bg-slate-100 px-1 py-0.5 font-mono text-[0.85em] text-slate-800;
+  }
+
+  .body pre {
+    @apply my-2 overflow-x-auto rounded-lg bg-slate-900 p-3 text-slate-100;
+  }
+
+  .body pre code {
+    @apply bg-transparent p-0 text-inherit;
+  }
+
+  .body img,
+  .body video,
+  .attachment img {
+    @apply mt-2 max-h-[32rem] max-w-full rounded-xl object-contain;
+  }
+
+  .attachment {
+    @apply mt-2 block max-w-fit text-sm;
+  }
+
+  .attachment:not(:has(img, video)) {
+    @apply rounded-lg bg-slate-100 px-3 py-2 font-medium text-slate-700;
+  }
+
+  .message-actions {
+    @apply absolute right-2 top-1 z-20 flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white p-0.5 opacity-0 shadow-sm transition-opacity;
+  }
+
+  .message:hover .message-actions,
+  .message:focus-within .message-actions,
+  .message-actions:has(details[open]) {
+    @apply opacity-100;
+  }
+
+  .message-actions a,
+  .message-actions button,
+  .message-actions summary {
+    @apply grid size-7 min-h-0 cursor-pointer list-none place-items-center rounded-md border-0 bg-transparent p-0 text-sm text-slate-500 shadow-none hover:bg-slate-100 hover:text-slate-900;
+  }
+
+  .message-actions form {
+    @apply block;
+  }
+
+  .message-actions details {
+    @apply relative;
+  }
+
+  .reactions {
+    @apply mt-2 flex flex-wrap gap-1.5;
+  }
+
+  .reaction {
+    @apply relative inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs font-semibold text-slate-600 outline-none transition hover:border-brand-500 hover:bg-brand-50 focus-visible:ring-2 focus-visible:ring-brand-500;
+  }
+
+  .reaction.mine {
+    @apply border-brand-500 bg-brand-50 text-brand-700;
+  }
+
+  .reaction img {
+    @apply inline size-4 object-contain;
+  }
+
+  .reactor-popup {
+    @apply absolute bottom-[calc(100%+0.5rem)] left-0 z-50 hidden min-w-40 rounded-xl border border-slate-200 bg-white p-2 text-xs font-medium text-slate-700 shadow-xl;
+  }
+
+  .reaction:hover .reactor-popup,
+  .reaction:focus .reactor-popup {
+    @apply grid;
+  }
+
+  .reactor {
+    @apply flex items-center gap-2 whitespace-nowrap rounded-lg px-1 py-1;
+  }
+
+  .reactor-avatar {
+    @apply size-6 rounded-full object-cover;
+  }
+
+  .reaction-picker {
+    @apply relative;
+  }
+
+  .reaction-popup {
+    @apply fixed z-[100] w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+  }
+
+  .reaction-popup input {
+    @apply mb-2;
+  }
+
+  .reaction-options {
+    @apply grid max-h-64 gap-1 overflow-y-auto;
+  }
+
+  .reaction-choice {
+    @apply flex min-h-9 w-full items-center justify-start gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-slate-700 shadow-none hover:bg-slate-100;
+  }
+
+  .reaction-choice img,
+  .custom-emoji {
+    @apply size-6 object-contain;
+  }
+
+  .composer {
+    @apply relative grid shrink-0 grid-cols-[2.5rem_minmax(0,1fr)] items-end gap-3 border-t border-slate-100 bg-white px-3 py-3 sm:px-5;
+  }
+
+  .composer-picture {
+    @apply mb-1 size-10 rounded-full bg-slate-100 object-cover;
+  }
+
+  .composer textarea {
+    @apply col-start-2 min-h-11 max-h-40 resize-none pr-28 leading-6;
+  }
+
+  .composer .overlay {
+    @apply absolute bottom-[1.05rem] right-5 flex items-center gap-1;
+  }
+
+  .composer .overlay label {
+    @apply grid size-8 cursor-pointer place-items-center rounded-lg text-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900;
+  }
+
+  .composer .overlay button {
+    @apply min-h-8 border-brand-600 bg-brand-600 px-3 py-1 text-xs text-white shadow-none hover:border-brand-700 hover:bg-brand-700;
+  }
+
+  .composer .overlay input {
+    @apply hidden;
+  }
+
+  .attachment-preview {
+    @apply col-start-2 flex gap-2 empty:hidden;
+  }
+
+  .attachment-preview img {
+    @apply size-14 rounded-lg border border-slate-200 object-cover;
+  }
+
+  .panel {
+    @apply p-5 sm:p-6;
+  }
+
+  .page-panel {
+    @apply min-h-0 flex-1 overflow-y-auto;
+  }
+
+  .page-header {
+    @apply mb-6 flex items-center justify-between gap-4;
+  }
+
+  .page-header h2,
+  .panel h2 {
+    @apply text-xl;
+  }
+
+  .error {
+    @apply rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-medium text-rose-800;
+  }
+
+  .auth {
+    @apply my-12 max-w-5xl px-5;
+  }
+
+  .auth-single {
+    @apply max-w-md;
+  }
+
+  .auth-hero {
+    @apply mb-8 text-center;
+  }
+
+  .auth-hero h1 {
+    @apply text-3xl sm:text-4xl;
+  }
+
+  .auth-hero p {
+    @apply mx-auto mt-3 max-w-xl text-base text-slate-500;
+  }
+
+  .auth-grid {
+    @apply grid gap-4 md:grid-cols-2;
+  }
+
+  .auth-card {
+    @apply p-6;
+  }
+
+  .auth-card h2 {
+    @apply mb-5;
+  }
+
+  .auth-card p {
+    @apply mt-4 text-center text-sm text-slate-500;
+  }
+
+  .auth-card form button {
+    @apply mt-1 border-brand-600 bg-brand-600 text-white hover:border-brand-700 hover:bg-brand-700;
+  }
+
+  .field {
+    @apply grid gap-1.5;
+  }
+
+  .field span {
+    @apply text-xs font-semibold text-slate-600;
+  }
+
+  .search-form {
+    @apply grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-2;
+  }
+
+  .custom-dates {
+    @apply col-span-full grid grid-cols-2 gap-2;
+  }
+
+  .search-results {
+    @apply mt-5;
+  }
+
+  .search-result {
+    @apply mb-3 rounded-xl border border-slate-200 bg-white p-3;
+  }
+
+  .search-result > a {
+    @apply mb-2 block text-xs font-semibold text-slate-500;
+  }
+
+  .search-result .message {
+    @apply px-0;
+  }
+
+  .users-table-wrap {
+    @apply overflow-x-auto;
+  }
+
+  .users-table {
+    @apply w-full border-collapse text-left text-sm;
+  }
+
+  .users-table th {
+    @apply border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500;
+  }
+
+  .users-table td {
+    @apply border-b border-slate-100 px-3 py-3 text-slate-700;
+  }
+
+  .users-table .avatar {
+    @apply block size-9 rounded-full object-cover;
+  }
+
+  .avatar-placeholder {
+    @apply bg-slate-200;
+  }
+
+  .user-actions {
+    @apply flex items-center gap-1;
+  }
+
+  .user-actions form {
+    @apply block;
+  }
+
+  .user-actions button {
+    @apply min-h-8 size-8 rounded-full border-slate-200 p-0 text-base;
+  }
+
+  .settings-panel {
+    @apply mx-auto max-w-3xl;
+  }
+
+  .profile-picture {
+    @apply mb-5 flex items-center gap-4;
+  }
+
+  .profile-picture img,
+  .profile-picture:empty::before {
+    @apply size-20 rounded-2xl object-cover;
+  }
+
+  .profile-picture:empty::before {
+    content: "";
+    @apply bg-slate-200;
+  }
+
+  .settings-section + .settings-section {
+    @apply mt-8 border-t border-slate-100 pt-8;
+  }
+
+  .settings-section h2 {
+    @apply mb-4;
+  }
+
+  .settings-section form {
+    @apply max-w-xl;
+  }
+
+  .leaderboard {
+    @apply grid gap-1;
+  }
+
+  .leaderboard article {
+    @apply grid grid-cols-[2rem_2.5rem_minmax(6rem,auto)_minmax(4rem,1fr)_3rem] items-center gap-3 rounded-lg px-2 py-2 text-sm;
+  }
+
+  .leaderboard article + article {
+    @apply border-t border-slate-100;
+  }
+
+  .leaderboard img {
+    @apply size-10 object-contain;
+  }
+
+  .leaderboard .bar {
+    @apply h-1.5 overflow-hidden rounded-full bg-slate-100;
+  }
+
+  .leaderboard .bar span {
+    @apply block h-full rounded-full bg-brand-500;
+  }
+
+  .custom-emoji-grid {
+    @apply grid grid-cols-[repeat(auto-fill,minmax(8rem,1fr))] gap-3;
+  }
+
+  .custom-emoji-grid article {
+    @apply grid justify-items-center gap-2 rounded-xl border border-slate-200 p-4 text-sm;
+  }
+
+  .custom-emoji-grid img {
+    @apply size-14 object-contain;
+  }
+
+  .custom-emoji-grid form {
+    @apply block w-full;
+  }
+
+  .custom-emoji-grid button {
+    @apply mt-1 min-h-8 w-full py-1 text-xs;
+  }
+
+  .edit-form {
+    @apply max-w-2xl;
+  }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(-0.25rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slide-in-bottom {
+  from { opacity: 0; transform: translateY(1.5rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes reaction-bump {
+  0% { transform: scale(1); }
+  55% { transform: scale(1.16); }
+  100% { transform: scale(1); }
+}
+
+.reaction.bump {
+  animation: reaction-bump 0.22s ease;
+}
+
+::view-transition-new(*) {
+  animation: fade-in 0.18s ease-out;
+}
+
+::view-transition-new(message-new) {
+  animation: slide-in-bottom 0.22s ease-out;
+}
+
+@media (max-width: 47.99rem) {
+  body {
+    @apply h-auto min-h-dvh overflow-auto;
+  }
+
+  .app-shell {
+    @apply min-h-dvh h-auto overflow-visible px-3 py-3;
+  }
+
+  .app-header {
+    @apply grid-cols-[1fr_auto] gap-2;
+  }
+
+  .quick-search-wrap {
+    @apply col-span-full col-start-1 row-start-2 max-w-none;
+  }
+
+  .header-link {
+    @apply hidden;
+  }
+
+  .header-profile summary > span:not(.profile-fallback) {
+    @apply hidden;
+  }
+
+  .layout {
+    @apply grid-cols-1 grid-rows-[auto_minmax(30rem,1fr)];
+  }
+
+  .sidebar {
+    @apply max-h-56;
+  }
+
+  .thread-scroll {
+    @apply max-h-28;
+  }
+
+  .sidebar-bottom {
+    @apply flex items-center justify-between gap-2;
+  }
+
+  .sidebar-bottom > form button {
+    @apply m-0;
+  }
+
+  .chat {
+    @apply min-h-[32rem];
+  }
+
+  #messages {
+    @apply max-h-[62dvh] min-h-80;
+  }
+
+  .thread-actions {
+    @apply opacity-100;
+  }
+
+  .message-actions {
+    @apply opacity-100;
+  }
+
+  .search-form {
+    @apply grid-cols-1;
+  }
+
+  .custom-dates {
+    @apply grid-cols-1;
+  }
+
+  .auth {
+    @apply my-6 px-3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

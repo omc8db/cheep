@@ -1,9 +1,9 @@
-<main>{header}<section class="panel"><h2>Search messages</h2>
+<main class="app-shell">{header}<section class="panel page-panel"><div class="page-header"><h2>Search messages</h2></div>
 <form class="search-form" action="/search" method="get" hx-get="/search/results"
 hx-trigger="input changed delay:300ms, change changed delay:300ms" hx-target="#search-results" hx-sync="closest form:replace">
-<input name="q" value="{q}" placeholder="Search message bodies">
-<select name="mode"><option value="regex"{regex}>Regex</option><option value="fulltext"{fulltext}>Full text</option></select>
-<select name="preset" onchange="this.form.querySelector('.custom-dates')?.remove();this.value==='custom'&&this.form.insertAdjacentHTML('beforeend','<div class=custom-dates><input name=from type=date><input name=to type=date></div>')">
+<input name="q" type="search" value="{q}" placeholder="Search message bodies" aria-label="Search message bodies">
+<select name="mode" aria-label="Search mode"><option value="regex"{regex}>Regex</option><option value="fulltext"{fulltext}>Full text</option></select>
+<select name="preset" aria-label="Date range" onchange="this.form.querySelector('.custom-dates')?.remove();this.value==='custom'&&this.form.insertAdjacentHTML('beforeend','<div class=custom-dates><input name=from type=date aria-label=From><input name=to type=date aria-label=To></div>')">
 <option value="30days"{days}>Last 30 days</option><option value="today"{today}>Today</option><option value="week"{week}>This week</option><option value="month"{month}>This month</option><option value="year"{year}>This year</option><option value="all"{all}>All time</option><option value="custom"{custom_selected}>Custom</option></select>
 {custom_dates}</form><div id="search-results" class="search-results">{results}</div>
 <script id="emoji-catalog" type="application/json">{emoji_catalog}</script></section></main>

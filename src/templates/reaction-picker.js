@@ -49,20 +49,6 @@ document.addEventListener('click',async event=>{
     await fetch('/messages/'+reaction.dataset.messageId+'/react',{
       method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
     });
-    document.addEventListener('click',event=>{
-      const button=event.target.closest('.thread-fold');
-      if(!button)return;
-      const row=button.closest('.thread-row');
-      const depth=Number(row.dataset.depth);
-      const folded=button.dataset.folded==='true';
-      let next=row.nextElementSibling;
-      while(next && Number(next.dataset.depth)>depth){
-        next.hidden=!folded;
-        next=next.nextElementSibling;
-      }
-      button.dataset.folded=folded?'false':'true';
-      button.textContent=folded?'▾':'▸';
-    });
     reaction.classList.remove('bump');
     void reaction.offsetWidth;
     reaction.classList.add('bump');
@@ -84,4 +70,18 @@ document.addEventListener('click',async event=>{
     if(popup.matches(':popover-open')) popup.hidePopover();
     picker.removeAttribute('open');
   }
+});
+document.addEventListener('click',event=>{
+  const button=event.target.closest('.thread-fold');
+  if(!button)return;
+  const row=button.closest('.thread-row');
+  const depth=Number(row.dataset.depth);
+  const folded=button.dataset.folded==='true';
+  let next=row.nextElementSibling;
+  while(next && Number(next.dataset.depth)>depth){
+    next.hidden=!folded;
+    next=next.nextElementSibling;
+  }
+  button.dataset.folded=folded?'false':'true';
+  button.textContent=folded?'▾':'▸';
 });

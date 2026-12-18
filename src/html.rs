@@ -43,7 +43,12 @@ fn header(user: &User) -> String {
         .picture
         .as_deref()
         .map(|p| format!(r#"<img src="{}" alt="">"#, escape_html(&picture_url(p))))
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            format!(
+                r#"<span class="profile-fallback" aria-hidden="true">{}</span>"#,
+                escape_html(&user.name.chars().next().unwrap_or('c').to_string())
+            )
+        });
     format!(
         include_str!("templates/header.html"),
         quick = quick_search(),
@@ -321,7 +326,7 @@ fn message_html_inner(
     let edit = if message.author_id == Some(user.id) {
         format!(
             r##"<a href="/messages/{id}/edit" title="Edit" hx-get="/messages/{id}/edit"
-        hx-target="#message-{id}" hx-swap="outerHTML">✎</a>"##,
+        hx-target="#message-{id}" hx-swap="outerHTML" aria-label="Edit message">Edit</a>"##,
             id = message.id
         )
     } else {
@@ -329,7 +334,7 @@ fn message_html_inner(
     };
     let delete = if message.author_id == Some(user.id) || user.role == "admin" {
         format!(
-            r#"<form action="/messages/{}/delete" method="post"><button title="Delete">×</button></form>"#,
+            r#"<form action="/messages/{}/delete" method="post"><button title="Delete message" aria-label="Delete message">×</button></form>"#,
             message.id
         )
     } else {
@@ -374,8 +379,8 @@ fn message_html_inner(
         edit = edit,
         delete = delete,
         copy = format_args!(
-            r#"<button type="button" title="Copy link"
-onclick="navigator.clipboard.writeText(location.origin+location.pathname+'?message={id}')">🔗</button>"#,
+            r#"<button type="button" title="Copy message link" aria-label="Copy message link"
+onclick="navigator.clipboard.writeText(location.origin+location.pathname+'?message={id}')">#</button>"#,
             id = message.id
         ),
         react = reaction_picker(message),
@@ -420,7 +425,12 @@ pub fn render_chat(
                 escape_html(&picture_url(p))
             )
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            format!(
+                r#"<span class="composer-picture profile-fallback" aria-hidden="true">{}</span>"#,
+                escape_html(&user.name.chars().next().unwrap_or('c').to_string())
+            )
+        });
     let message_html = messages
         .iter()
         .map(|m| message_html(m, user, custom_emojis, target == Some(m.id)))
