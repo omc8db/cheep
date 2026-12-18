@@ -1,7 +1,9 @@
+mod admin;
 mod auth;
 mod chat;
 mod db;
 mod html;
+mod reactions;
 mod search;
 mod upload;
 
@@ -11,11 +13,14 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use axum::{
     Router,
+    extract::Request,
     http::{StatusCode, header},
+    middleware,
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
@@ -30,6 +35,7 @@ const THIRD_PARTY_LICENSES: &str = include_str!("../static/THIRD_PARTY_LICENSES.
 pub struct AppState {
     db: Arc<Mutex<Connection>>,
     messages: broadcast::Sender<LiveMessage>,
+    thread_updates: broadcast::Sender<()>,
     upload_dir: PathBuf,
     max_upload_bytes: usize,
     secure_cookies: bool,
@@ -38,7 +44,8 @@ pub struct AppState {
 #[derive(Clone)]
 pub struct LiveMessage {
     pub thread_id: i64,
-    pub fragment: String,
+    pub event: &'static str,
+    pub data: String,
 }
 
 pub struct AppError {
@@ -139,11 +146,25 @@ async fn favicon() -> Redirect {
     Redirect::temporary("/licenses.txt")
 }
 
+async fn request_logger(request: Request, next: middleware::Next) -> Response {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    println!("request start method={method} uri={uri}");
+    let started = Instant::now();
+    let response = next.run(request).await;
+    println!(
+        "request finish method={method} uri={uri} status={} duration_ms={:.3}",
+        response.status(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    response
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let db_path = env::var_os("CHEEP_DB_PATH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("cheep.db"));
+        .unwrap_or_else(|| PathBuf::from("cheep.sqlite3"));
     let bind = env::var("CHEEP_BIND").unwrap_or_else(|_| "0.0.0.0:3000".into());
     let upload_dir = env::var_os("CHEEP_UPLOADS_DIR")
         .map(PathBuf::from)
@@ -157,10 +178,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
 
     let db = db::open_database(&db_path)?;
+    if env::var("CHEEP_SEED_TEST_DB")
+        .ok()
+        .is_some_and(|value| value == "1")
+    {
+        db::seed_test_database(&db)?;
+    }
     let (messages, _) = broadcast::channel(128);
+    let (thread_updates, _) = broadcast::channel(128);
     let state = AppState {
         db: Arc::new(Mutex::new(db)),
         messages,
+        thread_updates,
         upload_dir: upload_dir.clone(),
         max_upload_bytes,
         secure_cookies,
@@ -174,6 +203,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/settings", get(auth::settings))
         .route("/settings/profile", post(auth::update_profile))
         .route("/settings/password", post(auth::change_password))
+        .route("/users", get(admin::users))
+        .route("/users/{id}/kick", post(admin::kick))
+        .route("/reactions", get(reactions::page).post(reactions::upload))
         .route("/threads", post(chat::create_thread))
         .route("/threads/{id}", get(chat::thread_page))
         .route(
@@ -181,13 +213,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
             get(chat::older_messages).post(chat::create_message),
         )
         .route("/events", get(chat::events))
+        .route("/messages/{id}/edit", get(chat::edit_page))
+        .route("/messages/{id}", post(chat::edit_message))
+        .route("/messages/{id}/delete", post(chat::delete_message))
+        .route("/messages/{id}/react", post(chat::react))
+        .route("/threads/{id}/mute", post(chat::toggle_mute))
         .route("/search", get(search::search))
+        .route("/search/results", get(search::search_results))
         .route("/htmx.js", get(htmx_js))
         .route("/sse.js", get(sse_js))
         .route("/licenses.txt", get(licenses))
         .route("/favicon.ico", get(favicon))
         .route("/uploads/{*path}", get(upload::serve))
-        .with_state(state);
+        .with_state(state)
+        .layer(middleware::from_fn(request_logger));
 
     let address: SocketAddr = bind.parse()?;
     let listener = TcpListener::bind(address).await?;
@@ -225,8 +264,8 @@ mod tests {
 
         drop(db);
         let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_file(path.with_extension("db-shm"));
-        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
     }
 
     #[test]

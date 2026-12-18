@@ -1,5 +1,6 @@
 use std::{error::Error, path::Path};
 
+use argon2::{Argon2, PasswordHasher};
 use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Clone)]
@@ -8,6 +9,7 @@ pub struct User {
     pub name: String,
     pub password_hash: String,
     pub picture: Option<String>,
+    pub role: String,
 }
 
 #[derive(Clone)]
@@ -15,16 +17,20 @@ pub struct Thread {
     pub id: i64,
     pub name: String,
     pub parent_id: Option<i64>,
+    pub unread: bool,
+    pub muted: bool,
 }
 
 #[derive(Clone)]
 pub struct Message {
     pub id: i64,
+    pub author_id: Option<i64>,
     pub author_name: String,
     pub author_picture: Option<String>,
     pub created_at: String,
     pub content: String,
     pub attachments: Vec<Attachment>,
+    pub reactions: Vec<Reaction>,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -32,6 +38,7 @@ pub struct Attachment {
     pub filename: String,
     pub original_name: String,
     pub content_type: String,
+    pub preview_filename: Option<String>,
 }
 
 #[derive(Clone)]
@@ -39,8 +46,44 @@ pub struct SearchResult {
     pub id: i64,
     pub thread_id: i64,
     pub thread_name: String,
-    pub created_at: String,
-    pub content: String,
+    pub message: Message,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Reaction {
+    pub emoji_id: i64,
+    pub name: String,
+    pub unicode: Option<String>,
+    pub filename: Option<String>,
+    pub count: i64,
+}
+
+pub fn search_result_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SearchResult> {
+    let attachments: String = row.get(8)?;
+    let reactions: String = row.get(9)?;
+    Ok(SearchResult {
+        id: row.get(0)?,
+        thread_id: row.get(1)?,
+        thread_name: row.get(2)?,
+        message: Message {
+            id: row.get(0)?,
+            author_id: row.get(3)?,
+            author_name: row.get(4)?,
+            author_picture: row.get(5)?,
+            created_at: row.get(6)?,
+            content: row.get(7)?,
+            attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+            reactions: serde_json::from_str(&reactions).unwrap_or_default(),
+        },
+    })
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Emoji {
+    pub id: i64,
+    pub name: String,
+    pub unicode: Option<String>,
+    pub filename: Option<String>,
 }
 
 pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
@@ -67,6 +110,7 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
             email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             picture TEXT,
+            role TEXT NOT NULL DEFAULT 'standard',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -80,6 +124,35 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
             parent_id INTEGER REFERENCES threads(id) ON DELETE SET NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS emojis (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            unicode TEXT,
+            filename TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS reactions (
+            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            emoji_id INTEGER NOT NULL REFERENCES emojis(id) ON DELETE CASCADE,
+            PRIMARY KEY (message_id, user_id, emoji_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS reactions_message_id ON reactions(message_id);
+
+        CREATE TABLE IF NOT EXISTS last_seen (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            PRIMARY KEY (user_id, thread_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS mutes (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            PRIMARY KEY (user_id, thread_id)
         );
 
         INSERT OR IGNORE INTO threads (id, name, parent_id)
@@ -99,6 +172,7 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
 
     migrate_legacy_threads(&db)?;
     migrate_legacy_messages(&db)?;
+    migrate_legacy_users(&db)?;
     db.execute_batch(
         "
         CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
@@ -147,7 +221,34 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
         ",
     )?;
 
+    seed_standard_emojis(&db)?;
+
     Ok(db)
+}
+
+fn migrate_legacy_users(db: &Connection) -> rusqlite::Result<()> {
+    let columns = db
+        .prepare("PRAGMA table_info(users)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|name| name == "role") {
+        db.execute(
+            "ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'standard'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn seed_standard_emojis(db: &Connection) -> rusqlite::Result<()> {
+    let mut statement =
+        db.prepare("INSERT OR IGNORE INTO emojis (name, unicode) VALUES (?1, ?2)")?;
+    for emoji in emojis::iter() {
+        if let Some(name) = emoji.shortcode() {
+            statement.execute(params![name, emoji.as_str()])?;
+        }
+    }
+    Ok(())
 }
 
 fn migrate_legacy_messages(db: &Connection) -> rusqlite::Result<()> {
@@ -194,7 +295,7 @@ fn migrate_legacy_threads(db: &Connection) -> rusqlite::Result<()> {
 
 pub fn find_user_by_email(db: &Connection, email: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(
-        "SELECT id, name, password_hash, picture
+        "SELECT id, name, password_hash, picture, role
          FROM users WHERE email = ?1",
         [email],
         |row| {
@@ -203,6 +304,7 @@ pub fn find_user_by_email(db: &Connection, email: &str) -> rusqlite::Result<Opti
                 name: row.get(1)?,
                 password_hash: row.get(2)?,
                 picture: row.get(3)?,
+                role: row.get(4)?,
             })
         },
     )
@@ -215,9 +317,20 @@ pub fn create_user(
     email: &str,
     password_hash: &str,
 ) -> rusqlite::Result<i64> {
+    let role = if db.query_row(
+        "SELECT COUNT(*) FROM users WHERE email != 'legacy@localhost'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? == 0
+    {
+        "admin"
+    } else {
+        "standard"
+    };
     db.execute(
-        "INSERT INTO users (name, email, password_hash) VALUES (?1, ?2, ?3)",
-        params![name, email, password_hash],
+        "INSERT INTO users (name, email, password_hash, role)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![name, email, password_hash, role],
     )?;
     Ok(db.last_insert_rowid())
 }
@@ -256,7 +369,7 @@ pub fn update_user_password(
 
 pub fn find_user_by_session(db: &Connection, session_id: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(
-        "SELECT users.id, users.name, users.password_hash, users.picture
+        "SELECT users.id, users.name, users.password_hash, users.picture, users.role
          FROM sessions
          JOIN users ON users.id = sessions.user_id
          WHERE sessions.id = ?1 AND sessions.expires_at > datetime('now')",
@@ -267,6 +380,7 @@ pub fn find_user_by_session(db: &Connection, session_id: &str) -> rusqlite::Resu
                 name: row.get(1)?,
                 password_hash: row.get(2)?,
                 picture: row.get(3)?,
+                role: row.get(4)?,
             })
         },
     )
@@ -287,27 +401,82 @@ pub fn delete_session(db: &Connection, session_id: &str) -> rusqlite::Result<()>
     Ok(())
 }
 
-pub fn load_threads(db: &Connection) -> rusqlite::Result<Vec<Thread>> {
-    let mut statement = db.prepare("SELECT id, name, parent_id FROM threads ORDER BY id")?;
-    let rows = statement.query_map([], |row| {
+pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Thread>> {
+    let mut statement = db.prepare(
+        "SELECT threads.id, threads.name, threads.parent_id,
+                EXISTS(
+                    SELECT 1 FROM mutes
+                    WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
+                ),
+                NOT EXISTS (
+                    SELECT 1 FROM mutes
+                    WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
+                )
+                AND COALESCE(threads.last_message_id, 0) >
+                    COALESCE((
+                        SELECT message_id FROM last_seen
+                        WHERE last_seen.user_id = ?1
+                          AND last_seen.thread_id = threads.id
+                    ), 0)
+         FROM threads
+         ORDER BY threads.id",
+    )?;
+    let rows = statement.query_map([user_id], |row| {
         Ok(Thread {
             id: row.get(0)?,
             name: row.get(1)?,
             parent_id: row.get(2)?,
+            muted: row.get(3)?,
+            unread: row.get(4)?,
         })
     })?;
-    rows.collect()
+    let threads = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(order_threads(threads))
+}
+
+fn order_threads(threads: Vec<Thread>) -> Vec<Thread> {
+    fn visit(
+        thread_id: i64,
+        threads: &[Thread],
+        visited: &mut std::collections::HashSet<i64>,
+        output: &mut Vec<Thread>,
+    ) {
+        if !visited.insert(thread_id) {
+            return;
+        }
+        if let Some(thread) = threads.iter().find(|item| item.id == thread_id) {
+            output.push(thread.clone());
+            for child in threads
+                .iter()
+                .filter(|item| item.parent_id == Some(thread_id))
+            {
+                visit(child.id, threads, visited, output);
+            }
+        }
+    }
+
+    let mut output = Vec::with_capacity(threads.len());
+    let mut visited = std::collections::HashSet::new();
+    for thread in threads.iter().filter(|item| item.parent_id.is_none()) {
+        visit(thread.id, &threads, &mut visited, &mut output);
+    }
+    for thread in &threads {
+        visit(thread.id, &threads, &mut visited, &mut output);
+    }
+    output
 }
 
 pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<Thread>> {
     db.query_row(
-        "SELECT id, name, parent_id FROM threads WHERE id = ?1",
+        "SELECT id, name, parent_id, 0, 0 FROM threads WHERE id = ?1",
         [thread_id],
         |row| {
             Ok(Thread {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 parent_id: row.get(2)?,
+                unread: row.get(3)?,
+                muted: row.get(4)?,
             })
         },
     )
@@ -329,9 +498,25 @@ pub fn load_messages(
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
     let mut statement = db.prepare(
-        "SELECT messages.id, COALESCE(users.name, 'Legacy'),
+        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
                 users.picture,
-                messages.created_at, messages.content, messages.attachments
+                messages.created_at, messages.content, messages.attachments,
+                COALESCE((
+                    SELECT json_group_array(json_object(
+                        'emoji_id', emojis.id,
+                        'name', emojis.name,
+                        'unicode', emojis.unicode,
+                        'filename', emojis.filename,
+                        'count', reaction_counts.count
+                    ))
+                    FROM (
+                        SELECT emoji_id, COUNT(*) AS count
+                        FROM reactions
+                        WHERE message_id = messages.id
+                        GROUP BY emoji_id
+                    ) AS reaction_counts
+                    JOIN emojis ON emojis.id = reaction_counts.emoji_id
+                ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.thread_id = ?1
@@ -340,14 +525,17 @@ pub fn load_messages(
          LIMIT ?3",
     )?;
     let rows = statement.query_map(params![thread_id, before, limit], |row| {
-        let attachments: String = row.get(5)?;
+        let attachments: String = row.get(6)?;
+        let reactions: String = row.get(7)?;
         Ok(Message {
             id: row.get(0)?,
-            author_name: row.get(1)?,
-            author_picture: row.get(2)?,
-            created_at: row.get(3)?,
-            content: row.get(4)?,
+            author_id: row.get(1)?,
+            author_name: row.get(2)?,
+            author_picture: row.get(3)?,
+            created_at: row.get(4)?,
+            content: row.get(5)?,
             attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+            reactions: serde_json::from_str(&reactions).unwrap_or_default(),
         })
     })?;
     let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -362,9 +550,25 @@ pub fn load_messages_before(
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
     let mut statement = db.prepare(
-        "SELECT messages.id, COALESCE(users.name, 'Legacy'),
+        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
                 users.picture,
-                messages.created_at, messages.content, messages.attachments
+                messages.created_at, messages.content, messages.attachments,
+                COALESCE((
+                    SELECT json_group_array(json_object(
+                        'emoji_id', emojis.id,
+                        'name', emojis.name,
+                        'unicode', emojis.unicode,
+                        'filename', emojis.filename,
+                        'count', reaction_counts.count
+                    ))
+                    FROM (
+                        SELECT emoji_id, COUNT(*) AS count
+                        FROM reactions
+                        WHERE message_id = messages.id
+                        GROUP BY emoji_id
+                    ) AS reaction_counts
+                    JOIN emojis ON emojis.id = reaction_counts.emoji_id
+                ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.thread_id = ?1 AND messages.id < ?2
@@ -372,14 +576,17 @@ pub fn load_messages_before(
          LIMIT ?3",
     )?;
     let rows = statement.query_map(params![thread_id, before, limit], |row| {
-        let attachments: String = row.get(5)?;
+        let attachments: String = row.get(6)?;
+        let reactions: String = row.get(7)?;
         Ok(Message {
             id: row.get(0)?,
-            author_name: row.get(1)?,
-            author_picture: row.get(2)?,
-            created_at: row.get(3)?,
-            content: row.get(4)?,
+            author_id: row.get(1)?,
+            author_name: row.get(2)?,
+            author_picture: row.get(3)?,
+            created_at: row.get(4)?,
+            content: row.get(5)?,
             attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+            reactions: serde_json::from_str(&reactions).unwrap_or_default(),
         })
     })?;
     let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -389,24 +596,52 @@ pub fn load_messages_before(
 
 pub fn load_message(db: &Connection, message_id: i64) -> rusqlite::Result<Option<Message>> {
     db.query_row(
-        "SELECT messages.id, COALESCE(users.name, 'Legacy'),
+        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
                 users.picture,
-                messages.created_at, messages.content, messages.attachments
+                messages.created_at, messages.content, messages.attachments,
+                COALESCE((
+                    SELECT json_group_array(json_object(
+                        'emoji_id', emojis.id,
+                        'name', emojis.name,
+                        'unicode', emojis.unicode,
+                        'filename', emojis.filename,
+                        'count', reaction_counts.count
+                    ))
+                    FROM (
+                        SELECT emoji_id, COUNT(*) AS count
+                        FROM reactions
+                        WHERE message_id = messages.id
+                        GROUP BY emoji_id
+                    ) AS reaction_counts
+                    JOIN emojis ON emojis.id = reaction_counts.emoji_id
+                ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.id = ?1",
         [message_id],
         |row| {
-            let attachments: String = row.get(5)?;
+            let attachments: String = row.get(6)?;
+            let reactions: String = row.get(7)?;
             Ok(Message {
                 id: row.get(0)?,
-                author_name: row.get(1)?,
-                author_picture: row.get(2)?,
-                created_at: row.get(3)?,
-                content: row.get(4)?,
+                author_id: row.get(1)?,
+                author_name: row.get(2)?,
+                author_picture: row.get(3)?,
+                created_at: row.get(4)?,
+                content: row.get(5)?,
                 attachments: serde_json::from_str(&attachments).unwrap_or_default(),
+                reactions: serde_json::from_str(&reactions).unwrap_or_default(),
             })
         },
+    )
+    .optional()
+}
+
+pub fn message_thread_id(db: &Connection, message_id: i64) -> rusqlite::Result<Option<i64>> {
+    db.query_row(
+        "SELECT thread_id FROM messages WHERE id = ?1",
+        [message_id],
+        |row| row.get(0),
     )
     .optional()
 }
@@ -447,5 +682,297 @@ pub fn update_message_attachments(
 
 pub fn delete_message(db: &Connection, message_id: i64) -> rusqlite::Result<()> {
     db.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
+    Ok(())
+}
+
+pub fn update_message(db: &Connection, message_id: i64, content: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE messages SET content = ?1 WHERE id = ?2",
+        params![content, message_id],
+    )?;
+    Ok(())
+}
+
+pub fn delete_message_for_user(
+    db: &Connection,
+    message_id: i64,
+    user_id: i64,
+    admin: bool,
+) -> rusqlite::Result<bool> {
+    let deleted = db.execute(
+        "DELETE FROM messages
+         WHERE id = ?1 AND (?2 OR user_id = ?3)",
+        params![message_id, admin, user_id],
+    )?;
+    Ok(deleted == 1)
+}
+
+pub fn mark_seen(
+    db: &Connection,
+    user_id: i64,
+    thread_id: i64,
+    message_id: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO last_seen (user_id, thread_id, message_id)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(user_id, thread_id)
+         DO UPDATE SET message_id = MAX(message_id, excluded.message_id)",
+        params![user_id, thread_id, message_id],
+    )?;
+    Ok(())
+}
+
+pub fn toggle_mute(db: &Connection, user_id: i64, thread_id: i64) -> rusqlite::Result<bool> {
+    let deleted = db.execute(
+        "DELETE FROM mutes WHERE user_id = ?1 AND thread_id = ?2",
+        params![user_id, thread_id],
+    )?;
+    if deleted == 1 {
+        return Ok(false);
+    }
+    db.execute(
+        "INSERT INTO mutes (user_id, thread_id) VALUES (?1, ?2)",
+        params![user_id, thread_id],
+    )?;
+    Ok(true)
+}
+
+pub fn load_users(db: &Connection) -> rusqlite::Result<Vec<User>> {
+    let mut statement = db.prepare(
+        "SELECT id, name, password_hash, picture, role
+         FROM users WHERE email != 'legacy@localhost' ORDER BY name",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(User {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            password_hash: row.get(2)?,
+            picture: row.get(3)?,
+            role: row.get(4)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn kick_user(db: &Connection, admin_id: i64, target_id: i64) -> rusqlite::Result<bool> {
+    let admin = db.query_row(
+        "SELECT role = 'admin' FROM users WHERE id = ?1",
+        [admin_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !admin || admin_id == target_id {
+        return Ok(false);
+    }
+    Ok(db.execute("DELETE FROM users WHERE id = ?1", [target_id])? == 1)
+}
+
+pub fn load_emojis(db: &Connection) -> rusqlite::Result<Vec<Emoji>> {
+    let mut statement = db.prepare("SELECT id, name, unicode, filename FROM emojis ORDER BY id")?;
+    let rows = statement.query_map([], |row| {
+        Ok(Emoji {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            unicode: row.get(2)?,
+            filename: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn load_custom_emojis(db: &Connection) -> rusqlite::Result<Vec<Emoji>> {
+    let mut statement = db.prepare(
+        "SELECT id, name, unicode, filename
+         FROM emojis WHERE filename IS NOT NULL ORDER BY name",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(Emoji {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            unicode: row.get(2)?,
+            filename: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn create_custom_emoji(db: &Connection, name: &str, filename: &str) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT INTO emojis (name, filename) VALUES (?1, ?2)",
+        params![name, filename],
+    )?;
+    Ok(db.last_insert_rowid())
+}
+
+pub fn add_reaction(
+    db: &Connection,
+    message_id: i64,
+    user_id: i64,
+    emoji_id: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT OR IGNORE INTO reactions (message_id, user_id, emoji_id)
+         VALUES (?1, ?2, ?3)",
+        params![message_id, user_id, emoji_id],
+    )?;
+    Ok(())
+}
+
+pub fn load_reaction_leaderboard(db: &Connection) -> rusqlite::Result<Vec<(Emoji, i64)>> {
+    let mut statement = db.prepare(
+        "SELECT emojis.id, emojis.name, emojis.unicode, emojis.filename,
+                COUNT(reactions.message_id) AS uses
+         FROM emojis
+         JOIN reactions ON reactions.emoji_id = emojis.id
+         JOIN messages ON messages.id = reactions.message_id
+           AND messages.created_at >= datetime('now', '-1 month')
+         GROUP BY emojis.id
+         ORDER BY uses DESC, emojis.name
+         LIMIT 100",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            Emoji {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                unicode: row.get(2)?,
+                filename: row.get(3)?,
+            },
+            row.get(4)?,
+        ))
+    })?;
+    rows.collect()
+}
+
+pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
+    let password_hash = Argon2::default()
+        .hash_password(b"test-password")
+        .map_err(|_| rusqlite::Error::InvalidQuery)?
+        .to_string();
+    let users = [
+        ("Admin Sparrow", "admin.sparrow@example.test", "admin"),
+        ("Blue Jay", "blue.jay@example.test", "standard"),
+        ("Robin Redbreast", "robin@example.test", "standard"),
+        ("Finch", "finch@example.test", "standard"),
+        ("Mourning Dove", "dove@example.test", "standard"),
+        ("Nuthatch", "nuthatch@example.test", "standard"),
+        ("Chickadee", "chickadee@example.test", "standard"),
+        ("Cardinal", "cardinal@example.test", "standard"),
+        ("Goldfinch", "goldfinch@example.test", "standard"),
+        ("Kingfisher", "kingfisher@example.test", "standard"),
+        ("Swift", "swift@example.test", "standard"),
+        ("Wren", "wren@example.test", "standard"),
+        ("Owl", "owl@example.test", "standard"),
+        ("Heron", "heron@example.test", "standard"),
+        ("Pelican", "pelican@example.test", "standard"),
+        ("Woodpecker", "woodpecker@example.test", "standard"),
+        ("Magpie", "magpie@example.test", "standard"),
+        ("Starling", "starling@example.test", "standard"),
+        ("Puffin", "puffin@example.test", "standard"),
+        ("Falcon", "falcon@example.test", "standard"),
+    ];
+    for (index, (name, email, role)) in users.into_iter().enumerate() {
+        db.execute(
+            "INSERT OR IGNORE INTO users (name, email, password_hash, role)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![name, email, password_hash, role],
+        )?;
+        let picture = format!("https://i.pravatar.cc/128?img={}", index + 1);
+        db.execute(
+            "UPDATE users SET picture = ?1
+             WHERE email = ?2 AND picture IS NULL",
+            params![picture, email],
+        )?;
+    }
+
+    let thread_names = [
+        "Bird sightings",
+        "Feeder reports",
+        "Migration",
+        "Nest cameras",
+        "Photo share",
+        "Song ID",
+        "Garden plans",
+        "Field trips",
+        "Conservation",
+        "Raptor watch",
+        "Winter birds",
+    ];
+    for (index, name) in thread_names.into_iter().enumerate() {
+        let id = index as i64 + 2;
+        db.execute(
+            "INSERT OR IGNORE INTO threads (id, name, parent_id)
+             VALUES (?1, ?2, 1)",
+            params![id, name],
+        )?;
+    }
+
+    let messages = [
+        "A flock of finches just visited the feeder.",
+        "Has anyone seen the kingfisher near the creek?",
+        "The dawn chorus was especially loud today.",
+        "I uploaded a photo from the north trail.",
+        "The nest box has three new eggs.",
+        "That call was a white-throat, not a sparrow.",
+        "Migration seems early this year.",
+        "Please keep cats indoors during nesting season.",
+        "The red-tailed hawk is circling above the meadow.",
+        "Sunflower seeds are nearly gone already.",
+        "A puffin appeared on the coastal camera.",
+        "I heard a wren under the garden bench.",
+        "The owls were active just after midnight.",
+        "Rain made the feeder quiet this morning.",
+        "A cardinal pair is back at the hedge.",
+        "![A bird at the feeder](https://images.unsplash.com/photo-1444464666168-49d633b86797?auto=format&fit=crop&w=800&q=80)",
+        "I think I spotted a peregrine :rocket:",
+        "**Heading**\n\nI can do markdown",
+    ];
+    let user_ids = db
+        .prepare(
+            "SELECT id FROM users
+             WHERE email != 'legacy@localhost'
+             ORDER BY id",
+        )?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let existing = db.query_row(
+        "SELECT COUNT(*) FROM messages WHERE content LIKE 'A flock of finches%'",
+        [],
+        |row| row.get::<_, i64>(0),
+    )?;
+    if existing == 0 && !user_ids.is_empty() {
+        for thread_id in 2..=12 {
+            for index in 0..80 {
+                let content = messages[(thread_id as usize + index) % messages.len()];
+                let user_id = user_ids[(thread_id as usize + index) % user_ids.len()];
+                let offset = format!("-{} minutes", (thread_id * 15 + index as i64) * 7);
+                db.execute(
+                    "INSERT INTO messages
+                     (thread_id, user_id, content, created_at)
+                     VALUES (?1, ?2, ?3, datetime('now', ?4))",
+                    params![thread_id, user_id, content, offset],
+                )?;
+            }
+        }
+        db.execute_batch(
+            "INSERT OR IGNORE INTO reactions (message_id, user_id, emoji_id)
+             SELECT messages.id, messages.user_id,
+                    (SELECT id FROM emojis WHERE name = 'rocket')
+             FROM messages
+             WHERE messages.content LIKE '%:rocket:%';
+
+             INSERT OR IGNORE INTO reactions (message_id, user_id, emoji_id)
+             SELECT messages.id, messages.user_id,
+                    (SELECT id FROM emojis WHERE name = 'bird')
+             FROM messages
+             WHERE messages.content LIKE '%bird%';
+            ",
+        )?;
+        db.execute_batch(
+            "UPDATE threads SET last_message_id = (
+                SELECT MAX(id) FROM messages WHERE thread_id = threads.id
+            );",
+        )?;
+    }
     Ok(())
 }

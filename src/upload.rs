@@ -59,6 +59,9 @@ pub fn save_uploads(
     message_id: i64,
     uploads: &[IncomingUpload],
 ) -> Result<Vec<Attachment>, String> {
+    if uploads.is_empty() {
+        return Ok(Vec::new());
+    }
     let directory = uploads_dir.join(message_id.to_string());
     fs::create_dir_all(&directory).map_err(|_| "could not create upload directory".to_owned())?;
 
@@ -75,13 +78,48 @@ pub fn save_uploads(
         );
         fs::write(directory.join(&stored_name), &upload.bytes)
             .map_err(|_| "could not save upload".to_owned())?;
+        let preview_filename = if upload.content_type.starts_with("image/") {
+            let image = ImageReader::new(std::io::Cursor::new(&upload.bytes))
+                .with_guessed_format()
+                .map_err(|_| "invalid image".to_owned())?
+                .decode()
+                .map_err(|_| "invalid image".to_owned())?;
+            let preview_name = format!("{:032x}-preview.jpg", rand::random::<u128>());
+            image
+                .thumbnail(1200, 1200)
+                .to_rgb8()
+                .save_with_format(directory.join(&preview_name), ImageFormat::Jpeg)
+                .map_err(|_| "could not save image preview".to_owned())?;
+            Some(preview_name)
+        } else {
+            None
+        };
         attachments.push(Attachment {
             filename: stored_name,
             original_name: original_name.to_owned(),
             content_type: upload.content_type.clone(),
+            preview_filename,
         });
     }
+
     Ok(attachments)
+}
+
+pub fn save_reaction_emoji(uploads_dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let image = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| "invalid image".to_owned())?
+        .decode()
+        .map_err(|_| "invalid image".to_owned())?;
+    let directory = uploads_dir.join("reactions");
+    fs::create_dir_all(&directory).map_err(|_| "could not create reaction directory".to_owned())?;
+    let filename = format!("{:032x}-{name}.jpg", rand::random::<u128>());
+    image
+        .thumbnail(128, 128)
+        .to_rgb8()
+        .save_with_format(directory.join(&filename), ImageFormat::Jpeg)
+        .map_err(|_| "could not save reaction".to_owned())?;
+    Ok(filename)
 }
 
 pub fn delete_uploads(uploads_dir: &Path, message_id: i64) {

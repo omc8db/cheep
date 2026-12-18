@@ -3,7 +3,7 @@ use std::{convert::Infallible, time::Duration};
 use axum::{
     Form,
     extract::{Path, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::{
         Html, IntoResponse, Redirect, Response, Sse,
         sse::{Event, KeepAlive},
@@ -39,6 +39,16 @@ pub struct BeforeQuery {
 #[derive(Deserialize)]
 pub struct ThreadQuery {
     thread_id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct EmojiForm {
+    emoji_id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct EditForm {
+    message: String,
 }
 
 async fn parse_message_multipart(
@@ -105,14 +115,27 @@ pub async fn thread_page(
         return Ok(Redirect::to("/").into_response());
     };
     let thread = db_call(&state, move |db| db::find_thread(db, thread_id)).await?;
-    let Some(thread) = thread else {
+    let Some(mut thread) = thread else {
         return Err(AppError::not_found());
     };
-    let threads = db_call(&state, db::load_threads).await?;
     let messages = db_call(&state, move |db| {
         db::load_messages(db, thread_id, query.message, 50)
     })
     .await?;
+    let emojis = db_call(&state, db::load_emojis).await?;
+    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    if let Some(latest) = messages.last() {
+        let latest_id = latest.id;
+        db_call(&state, move |db| {
+            db::mark_seen(db, user.id, thread_id, latest_id)
+        })
+        .await?;
+    }
+    let threads = db_call(&state, move |db| db::load_threads(db, user.id)).await?;
+    thread.muted = threads
+        .iter()
+        .find(|item| item.id == thread_id)
+        .is_some_and(|item| item.muted);
 
     Ok(Html(html::render_chat(
         &user,
@@ -120,6 +143,8 @@ pub async fn thread_page(
         &threads,
         &messages,
         query.message,
+        &emojis,
+        &custom_emojis,
     ))
     .into_response())
 }
@@ -145,6 +170,7 @@ pub async fn create_thread(
         db::create_thread(db, &name, Some(form.parent))
     })
     .await?;
+    let _ = state.thread_updates.send(());
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -195,12 +221,15 @@ pub async fn create_message(
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
-    let fragment = html::message_html(&message);
+    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let fragment = html::live_message_html(&message, &user, &custom_emojis);
     let _ = state.messages.send(LiveMessage {
         thread_id,
-        fragment,
+        event: "message",
+        data: fragment,
     });
-    Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
+    let _ = state.thread_updates.send(());
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn older_messages(
@@ -220,7 +249,147 @@ pub async fn older_messages(
         db::load_messages_before(db, thread_id, query.before, 50)
     })
     .await?;
-    Ok(Html(html::render_older(thread_id, &messages)).into_response())
+    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    Ok(Html(html::render_older(
+        thread_id,
+        &messages,
+        &user,
+        &custom_emojis,
+    ))
+    .into_response())
+}
+
+pub async fn edit_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_id): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let Some(message) = message else {
+        return Err(AppError::not_found());
+    };
+    if message.author_id != Some(user.id) {
+        return Err(AppError::unauthorized());
+    }
+    let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    Ok(Html(html::render_edit(&user, thread_id, &message)).into_response())
+}
+
+pub async fn edit_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_id): Path<i64>,
+    Form(form): Form<EditForm>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let content = form.message.trim();
+    if content.is_empty() || content.len() > 4096 {
+        return Err(AppError::bad_request("invalid message"));
+    }
+    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let Some(message) = message else {
+        return Err(AppError::not_found());
+    };
+    if message.author_id != Some(user.id) {
+        return Err(AppError::unauthorized());
+    }
+    let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let content = content.to_owned();
+    db_call(&state, move |db| {
+        db::update_message(db, message_id, &content)
+    })
+    .await?;
+    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let Some(message) = message else {
+        return Err(AppError::internal("message was not saved"));
+    };
+    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let fragment = html::message_html(&message, &user, &custom_emojis, false);
+    let data = serde_json::json!({ "id": message_id, "html": fragment }).to_string();
+    let _ = state.messages.send(LiveMessage {
+        thread_id,
+        event: "replace-message",
+        data,
+    });
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn delete_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_id): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    let admin = user.role == "admin";
+    let deleted = db_call(&state, move |db| {
+        db::delete_message_for_user(db, message_id, user.id, admin)
+    })
+    .await?;
+    if !deleted {
+        return Err(AppError::unauthorized());
+    }
+    delete_uploads(&state.upload_dir, message_id);
+    Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
+}
+
+pub async fn react(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(message_id): Path<i64>,
+    Form(form): Form<EmojiForm>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    db_call(&state, move |db| {
+        db::add_reaction(db, message_id, user.id, form.emoji_id)
+    })
+    .await?;
+    let message = db_call(&state, move |db| db::load_message(db, message_id)).await?;
+    let Some(message) = message else {
+        return Err(AppError::internal("message was not saved"));
+    };
+    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let fragment = html::message_html(&message, &user, &custom_emojis, false);
+    let data = serde_json::json!({ "id": message_id, "html": fragment }).to_string();
+    let _ = state.messages.send(LiveMessage {
+        thread_id,
+        event: "replace-message",
+        data,
+    });
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn toggle_mute(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(thread_id): Path<i64>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    db_call(&state, move |db| db::toggle_mute(db, user.id, thread_id)).await?;
+    Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
 pub async fn events(
@@ -228,17 +397,38 @@ pub async fn events(
     headers: HeaderMap,
     Query(query): Query<ThreadQuery>,
 ) -> Result<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>, AppError> {
-    if current_user(&state, &headers).await?.is_none() {
+    let Some(user) = current_user(&state, &headers).await? else {
         return Err(AppError::unauthorized());
-    }
-    let receiver = state.messages.subscribe();
-    let stream = BroadcastStream::new(receiver).filter_map(move |result| {
+    };
+    let thread_id = query.thread_id;
+    let message_receiver = state.messages.subscribe();
+    let message_stream = BroadcastStream::new(message_receiver).filter_map(move |result| {
         result.ok().and_then(|message| {
-            (message.thread_id == query.thread_id).then(|| {
-                Ok::<Event, Infallible>(Event::default().event("message").data(message.fragment))
+            (message.thread_id == thread_id).then(|| {
+                Ok::<Event, Infallible>(Event::default().event(message.event).data(message.data))
             })
         })
     });
+
+    let thread_receiver = state.thread_updates.subscribe();
+    let state_for_thread_stream = state.clone();
+    let thread_stream = BroadcastStream::new(thread_receiver)
+        .then(move |_| {
+            let state = state_for_thread_stream.clone();
+            async move {
+                let threads = db_call(&state, move |db| db::load_threads(db, user.id))
+                    .await
+                    .ok()?;
+                Some(Ok::<Event, Infallible>(
+                    Event::default()
+                        .event("thread-list")
+                        .data(html::render_thread_list(&threads, thread_id)),
+                ))
+            }
+        })
+        .filter_map(|event| event);
+
+    let stream = message_stream.merge(thread_stream);
     Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))

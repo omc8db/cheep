@@ -15,21 +15,26 @@ for this minimal prototype.
 
 ## Database
 
-SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.db`.
+SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.sqlite3`.
 
 ```sql
-users(id, name, email UNIQUE, password_hash, picture, created_at)
+users(id, name, email UNIQUE, password_hash, picture, role, created_at)
 sessions(id PRIMARY KEY, user_id, expires_at)
 threads(id, name, parent_id, last_message_id)
 messages(id, thread_id, user_id, created_at, content, attachments)
+emojis(id, name UNIQUE, unicode, filename)
+reactions(message_id, user_id, emoji_id)
+last_seen(user_id, thread_id, message_id)
+mutes(user_id, thread_id)
 ```
 
 `attachments` is a JSON array. `messages_fts` provides SQLite FTS5 search.
 SQLite uses WAL, `synchronous=NORMAL`, a 5-second busy timeout, a 1000-page
 autocheckpoint, a 64 MiB WAL limit, a 4 MiB cache, and no mmap.
 
-Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`. Profile thumbnails
-are stored under `profiles/{user_id}.jpg`.
+Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`
+Profile thumbnails use `profiles/{user_id}.jpg`
+custom emoji use `reactions/{name}.jpg`.
 
 ## HTTP endpoints
 
@@ -40,18 +45,28 @@ are stored under `profiles/{user_id}.jpg`.
 | `POST` | `/logout` | End the current session |
 | `GET` | `/settings` | Profile and password settings |
 | `POST` | `/settings/profile`, `/settings/password` | Update account |
+| `GET` | `/users` | Admin user list |
+| `POST` | `/users/{id}/kick` | Admin-only account removal |
 | `POST` | `/threads` | Create a child thread |
 | `GET` | `/threads/{id}` | Render a thread and recent messages |
 | `GET` | `/threads/{id}/messages` | Load older message fragments |
 | `POST` | `/threads/{id}/messages` | Store a message and uploads |
+| `POST` | `/threads/{id}/mute` | Toggle thread mute |
 | `GET` | `/events?thread_id={id}` | Authenticated SSE stream |
+| `GET` | `/messages/{id}/edit` | Edit-own-message form |
+| `POST` | `/messages/{id}` | Save own message edit |
+| `POST` | `/messages/{id}/delete` | Delete own/admin message |
+| `POST` | `/messages/{id}/react` | Add a reaction |
+| `GET/POST` | `/reactions` | Custom emoji page/upload |
 | `GET` | `/search` | Regex or FTS5 body search with date range |
+| `GET` | `/search/results` | Live search HTML fragment |
 | `GET` | `/uploads/{path}` | Serve uploaded files |
 | `GET` | `/htmx.js` | Embedded HTMX client |
 | `GET` | `/sse.js` | Embedded HTMX SSE extension |
 | `GET` | `/licenses.txt` | Embedded third-party license text |
 | `GET` | `/favicon.ico` | Redirect to the license text |
 
-Messages are persisted in SQLite. `/events` sends subsequent updates through
-an in-memory broadcast channel. Search result links open the matching message
-in its thread.
+Messages are persisted in SQLite. `/events` multiplexes thread messages,
+thread-list updates, and targeted message replacements over one SSE connection.
+The page closes that connection on `beforeunload`. Search links open and
+highlight the matching message in its normal thread view.

@@ -9,6 +9,7 @@ argon2 = "0.6"
 axum = "0.8"
 axum-extra = { version = "0.10", features = ["multipart"] }
 chrono = "0.4"
+emojis = "0.6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 mime_guess = "2"
 rand = "0.9"
