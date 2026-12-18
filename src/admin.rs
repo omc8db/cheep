@@ -5,7 +5,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 
-use crate::{AppError, AppState, auth::current_user, db, db_call, html};
+use crate::{AppError, AppState, auth::current_user, chat, db, db_call, html};
 
 #[derive(serde::Deserialize)]
 pub struct RoleForm {
@@ -19,9 +19,6 @@ pub async fn users(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    if user.role != "admin" {
-        return Err(AppError::unauthorized());
-    }
     let users = db_call(&state, db::load_users).await?;
     Ok(Html(html::render_users(&user, &users)).into_response())
 }
@@ -62,8 +59,11 @@ pub async fn set_role(
         db::set_user_role(db, user.id, target_id, &form.role)
     })
     .await?;
-    if !changed {
+    let Some(message_id) = changed else {
         return Err(AppError::bad_request("could not set role"));
+    };
+    if let Some(message_id) = message_id {
+        chat::broadcast_system_message(&state, message_id);
     }
     Ok(Redirect::to("/users").into_response())
 }

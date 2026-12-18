@@ -64,7 +64,7 @@ fn search_regex(
 ) -> rusqlite::Result<Vec<SearchResult>> {
     let mut statement = db.prepare(
         "SELECT messages.id, messages.thread_id, threads.name,
-                messages.user_id, COALESCE(users.name, 'Legacy'),
+                messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
                 users.picture, messages.created_at, messages.content,
                 messages.attachments,
                 COALESCE((
@@ -117,7 +117,7 @@ fn search_fulltext(
 ) -> rusqlite::Result<Vec<SearchResult>> {
     let mut statement = db.prepare(
         "SELECT messages.id, messages.thread_id, threads.name,
-                messages.user_id, COALESCE(users.name, 'Legacy'),
+                messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
                 users.picture, messages.created_at, messages.content,
                 messages.attachments,
                 COALESCE((

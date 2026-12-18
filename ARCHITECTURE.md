@@ -9,9 +9,9 @@
 - SQLite settings that reduce writes and SD-card wear
 
 The server embeds HTMX, the HTMX SSE extension, CSS, and license text.
-Passwords use Argon2. Sessions and account data use SQLite. OIDC is not
-included because a provider-specific authorization/callback flow is not trivial
-for this minimal prototype.
+Passwords use randomly salted Argon2. Sessions and account data use SQLite.
+Login failures are limited to five per email per five minutes in memory; new
+accounts await admin approval, announced by System messages in General.
 
 ## Database
 
@@ -21,7 +21,7 @@ SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.sqlite3`.
 users(id, name, email UNIQUE, password_hash, picture, role, created_at)
 sessions(id PRIMARY KEY, user_id, expires_at)
 threads(id, name, parent_id, last_message_id, archived)
-messages(id, thread_id, user_id, created_at, content, attachments)
+messages(id, thread_id, user_id, created_at, content, attachments, is_system)
 emojis(id, name UNIQUE, unicode, filename)
 reactions(message_id, user_id, emoji_id)
 last_seen(user_id, thread_id, message_id, tagged)
@@ -47,7 +47,7 @@ custom emoji use `reactions/{name}.jpg`.
 | `POST` | `/logout` | End the current session |
 | `GET` | `/settings` | Profile and password settings |
 | `POST` | `/settings/profile`, `/settings/password` | Update account |
-| `GET` | `/users` | Admin user list |
+| `GET` | `/users` | User list |
 | `POST` | `/users/{id}/kick` | Admin-only account removal |
 | `POST` | `/users/{id}/role` | Admin-only role change |
 | `POST` | `/threads` | Create a child thread |

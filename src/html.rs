@@ -45,16 +45,18 @@ header img, .author img { width: 1.65rem; height: 1.65rem; border-radius: 50%; o
 #messages { flex: 1; min-height: 0; overflow-y: auto; }
 .sidebar h2 { margin: 0 0 .35rem; font-size: 1rem; }
 .thread-row { display: flex; align-items: center; position: relative; }
-.thread-row>a { flex:1; width:100%; padding:.25rem .15rem; text-decoration:none;
-  overflow:hidden; text-overflow:ellipsis; }
+.thread-row>a { flex:0 1 auto; width:calc(100% - 6rem); padding:.25rem .15rem;
+  text-decoration:none; overflow:hidden; text-overflow:ellipsis; }
 .username { border: 0; background: transparent; padding: 0; font-weight: bold; color: inherit; }
 .thread-row.unread>a { font-weight: 700; }
 .thread-row.muted>a { opacity: .55; }
-.thread-row.current>a { color: #111; }
+.thread-row.current>a { color:#075c88; }
+.thread-row.current { background: #d8efff; border-radius:.25rem; }
 .thread-row details { position: relative; }
 .thread-actions { position:absolute; right:.15rem; display:flex; align-items:center;
   padding:.1rem; border-radius:.25rem; background:#000b; opacity:0;
-  transition:opacity .15s ease; z-index:2; }
+  transition:opacity .15s ease; z-index:2; pointer-events:none; }
+.thread-actions button, .thread-actions summary { pointer-events:auto; }
 .thread-row:hover .thread-actions, .thread-actions:focus-within { opacity: 1; }
 .thread-actions form { display: block; }
 .thread-actions button { border: 0; background: transparent; padding: .2rem .35rem; }
@@ -74,6 +76,15 @@ textarea { resize: vertical; }
 button { cursor: pointer; }
 .auth { max-width: 28rem; margin: 3rem auto; }
 .auth-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+.users-table-wrap { overflow-x: auto; }
+.users-table { width:100%; border-collapse:collapse; text-align:left; }
+.users-table th, .users-table td { padding:.35rem .5rem; border-bottom:1px solid #ddd; }
+.users-table th { font-size:.8rem; color:#666; }
+.users-table .avatar { width:2rem; height:2rem; border-radius:50%; object-fit:cover; display:block; }
+.users-table .avatar-placeholder { background:#ddd; }
+.user-actions { display:flex; gap:.2rem; }
+.user-actions form { display:inline; }
+.user-actions button { padding:.25rem .4rem; border:0; background:transparent; font-size:1.1rem; }
 .message { position: relative; padding: .38rem 0; }
 .message { display:grid; grid-template-columns:3.2rem minmax(0,1fr); gap:.55rem; }
 .message-avatar { grid-column:1; grid-row:1; }
@@ -85,7 +96,8 @@ button { cursor: pointer; }
 .author time { color: #777; }
 .body { overflow-wrap: anywhere; }
 .body p { margin: .18rem 0; }
-.body img, .body video { max-width: 100%; max-height: 32rem; }
+.body img, .body video { max-width:100%; width:auto; height:auto; max-height:32rem; }
+.attachment img { max-width:100%; height:auto; }
 .attachment { display: block; margin-top: .35rem; }
 .message-actions { position: absolute; right: 0; top: .15rem; display: flex; gap: .15rem;
   opacity: 0; transition: opacity .15s ease; }
@@ -109,7 +121,8 @@ button { cursor: pointer; }
 .reaction-choice { display: flex; align-items: center; gap: .35rem; width: 100%;
   text-align: left; background: transparent; border: 0; }
 .reaction-choice img { width: 1.25rem; height: 1.25rem; object-fit: contain; }
-.reaction { position: relative; }
+.reaction { position: relative; transition: transform .15s ease, background .15s ease; }
+.reaction.bump { animation: reaction-bump .22s ease; }
 .reaction:hover .reactor-popup, .reaction:focus-within .reactor-popup { display: block; }
 .reactor-popup { display: none; position: absolute; z-index: 70; left: 0; bottom: 1.5rem;
   min-width: 8rem; padding: .35rem; background: #fff; border: 1px solid #bbb;
@@ -132,6 +145,8 @@ button { cursor: pointer; }
 .composer .overlay { position: absolute; right: .35rem; bottom: .35rem; display: flex; gap: .25rem; }
 .composer .overlay button, .composer .overlay label { padding: .25rem .45rem; cursor: pointer; }
 .composer .overlay input { display: none; }
+.attachment-preview { grid-column:2; display:flex; gap:.35rem; margin-top:.35rem; }
+.attachment-preview img { width:4rem; height:4rem; object-fit:cover; border-radius:.25rem; }
 .search-results article { padding: .35rem 0; }
 .search-result mark, #quick-results mark { background: #ffe45e; color: #111; }
 .search-form { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: .45rem; }
@@ -155,6 +170,7 @@ button { cursor: pointer; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes slide-up { from { opacity: 0; transform: translateY(.7rem); } to { opacity: 1; transform: translateY(0); } }
 @keyframes slide-in-bottom { from { opacity: 0; transform: translateY(2rem); } to { opacity: 1; transform: translateY(0); } }
+@keyframes reaction-bump { 0% { transform: scale(1); } 55% { transform: scale(1.18); } 100% { transform: scale(1); } }
 ::view-transition-new(*) { animation: slide-up .22s ease-out; }
 ::view-transition-new(message-new) { animation: slide-in-bottom .22s ease-out; }
 ::view-transition-old(*) { animation: fade-in .12s ease-out reverse; }
@@ -170,15 +186,18 @@ button { cursor: pointer; }
   header { flex-wrap: wrap; }
   header nav { margin-left: 0; }
 }
+.reactor-popup, .reactor-popup .reactor { color:#fff; }
 @media (prefers-color-scheme: dark) {
   body { background: #171717; color: #eee; }
   a { color: #65b9df; }
   .sidebar, .chat, .panel { background: #292929; }
   #quick-results { background: #292929; border-color: #555; }
-  .thread-row.current>a { color: #fff; }
+  .thread-row.current>a { color:#65b9df; }
   .thread-row details form, .message-actions details form { background: #292929; border-color: #555; }
   .reaction-popup { background: #292929; border-color: #555; }
   .header-profile nav, .reactor-popup { background: #292929; border-color: #555; }
+  .users-table th { color:#bbb; }
+  .users-table th, .users-table td { border-color:#555; }
   .author time { color: #aaa; }
   .message.target { background: #604d00; outline-color: #e1b900; }
 }
@@ -216,6 +235,25 @@ window.addEventListener('beforeunload',()=>{
   for(const source of activeEventSources){source.close();}
   activeEventSources.clear();
 });
+let messageScrollTop=0;
+document.addEventListener('htmx:beforeSwap',event=>{
+  if(event.target?.closest?.('.message')){
+    messageScrollTop=document.getElementById('messages').scrollTop;
+  }
+});
+document.addEventListener('htmx:afterSwap',event=>{
+  const pane=document.getElementById('messages');
+  if(event.target?.closest?.('.message')){
+    pane.scrollTop=messageScrollTop;
+  }else if(event.target===pane){
+    pane.scrollTop=pane.scrollHeight;
+  }
+  event.target?.querySelectorAll?.('.reaction').forEach(reaction=>{
+    reaction.classList.remove('bump');
+    void reaction.offsetWidth;
+    reaction.classList.add('bump');
+  });
+});
 </script>
 <script>
 const emojiCatalog=JSON.parse(document.getElementById('emoji-catalog')?.textContent||'[]');
@@ -245,11 +283,13 @@ document.addEventListener('toggle',event=>{
   if(event.target.matches('.reaction-picker')&&event.target.open){
     const popup=event.target.querySelector('.reaction-popup');
     renderReactionChoices(popup);
-    popup.showPopover();
     const rect=event.target.querySelector('summary').getBoundingClientRect();
     popup.style.left=Math.max(8,Math.min(rect.left,innerWidth-popup.offsetWidth-8))+'px';
     popup.style.top=(rect.bottom+4)+'px';
     popup.style.right='auto';
+    popup.style.inset='auto';
+    popup.style.margin='0';
+    popup.showPopover();
     popup.querySelector('input').focus();
   }
 },true);
@@ -266,6 +306,23 @@ document.addEventListener('click',async event=>{
     await fetch('/messages/'+reaction.dataset.messageId+'/react',{
       method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
     });
+    document.addEventListener('click',event=>{
+      const button=event.target.closest('.thread-fold');
+      if(!button)return;
+      const row=button.closest('.thread-row');
+      const depth=Number(row.dataset.depth);
+      const folded=button.dataset.folded==='true';
+      let next=row.nextElementSibling;
+      while(next && Number(next.dataset.depth)>depth){
+        next.hidden=!folded;
+        next=next.nextElementSibling;
+      }
+      button.dataset.folded=folded?'false':'true';
+      button.textContent=folded?'▾':'▸';
+    });
+    reaction.classList.remove('bump');
+    void reaction.offsetWidth;
+    reaction.classList.add('bump');
     return;
   }
   const choice=event.target.closest('.reaction-choice');
@@ -305,18 +362,17 @@ fn header(user: &User) -> String {
         .unwrap_or_default();
     format!(
         r#"<header><a href="/threads/1"><h1>cheep 🐤</h1></a>
-{quick}<nav><a href="/search">Advanced Search</a>{users}</nav>
+{quick}<nav><a href="/search">Advanced Search</a></nav>
 <details class="header-profile"><summary title="Account">{picture}<span>{name}</span></summary>
-<nav><a href="/settings">Settings</a><a href="/reactions">Custom reacts</a>
+<nav><a href="/settings">Settings</a><a href="/users">Users</a><a href="/reactions">Custom reacts</a>
 <form action="/logout" method="post"><button>Log out</button></form></nav></details></header>"#,
         quick = quick_search(),
-        name = escape_html(&user.name),
-        users = if user.role == "admin" {
-            r#"<a href="/users">Users</a>"#
-        } else {
-            ""
-        }
+        name = escape_html(&user.name)
     )
+}
+
+pub fn render_waiting() -> String {
+    shell("Waiting for verification", r#"<main class="auth panel"><h1>Waiting for verification</h1><p>Waiting for verification - an admin must approve your account</p><form action="/logout" method="post"><button>Log out</button></form></main>"#.into())
 }
 
 pub fn render_landing() -> String {
@@ -376,8 +432,10 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
             ""
         };
         active.push_str(&format!(
-            r#"<div class="thread-row {} {} {}" style="padding-left:{}rem">
+            r#"<div class="thread-row {} {} {}" data-depth="{depth}" data-thread-id="{id}"
+style="padding-left:{depth}rem">
 <a href="/threads/{id}">{tagged}{name}</a><span class="thread-actions">
+<button class="thread-fold" type="button" data-folded="false" title="Fold subtree">▾</button>
 <form action="/threads/{id}/mute" method="post"><button title="{mute_title}">{mute_icon}</button></form>
 <form action="/threads/{id}/archive" method="post"><button title="Archive thread">▾</button></form>
 <details><summary title="Create child thread">+</summary>
@@ -386,7 +444,7 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
             if thread.id == current { "current" } else { "" },
             if thread.unread { "unread" } else { "" },
             if thread.muted { "muted" } else { "" },
-            depth,
+            depth = depth,
             id = thread.id,
             name = escape_html(&thread.name),
             mute_title = if thread.muted { "Unmute thread" } else { "Mute thread" },
@@ -395,24 +453,43 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
             tagged = tagged
         ));
     }
-    let mut archived_output = String::new();
-    for thread in archived {
-        archived_output.push_str(&format!(
+    let archived_output = render_archived_fragment(
+        &archived
+            .iter()
+            .take(5)
+            .map(|thread| (*thread).clone())
+            .collect::<Vec<_>>(),
+        5,
+        archived.len() > 5,
+    );
+    format!(
+        r#"<div class="thread-scroll">{active}</div>
+<div class="sidebar-bottom"><details class="archived-section"><summary>Archived threads</summary>
+<div id="archived-threads">{archived_output}</div></details>
+<form action="/threads/read" method="post" hx-post="/threads/read" hx-swap="none">
+<button>Mark all read</button></form></div>"#
+    )
+}
+
+pub fn render_archived_fragment(threads: &[Thread], next_offset: i64, has_more: bool) -> String {
+    let mut output = String::new();
+    for thread in threads {
+        output.push_str(&format!(
             r#"<div class="thread-row {}"><a href="/threads/{id}">{name}</a>
 <span class="thread-actions"><form action="/threads/{id}/archive" method="post">
 <button title="Unarchive thread">▴</button></form></span></div>"#,
-            if thread.id == current { "current" } else { "" },
+            "",
             id = thread.id,
             name = escape_html(&thread.name)
         ));
     }
-
-    format!(
-        r#"<div class="thread-scroll">{active}</div>
-<div class="sidebar-bottom"><details class="archived-section"><summary>Archived threads</summary>
-{archived_output}</details><form action="/threads/read" method="post">
-<button>Mark all read</button></form></div>"#
-    )
+    if has_more {
+        output.push_str(&format!(
+            r#"<button hx-get="/threads/archived?offset={next_offset}"
+hx-target="this" hx-swap="outerHTML">Load more...</button>"#
+        ));
+    }
+    output
 }
 
 fn markdown_to_html(
@@ -622,7 +699,7 @@ fn message_html_inner(
         r#"<article class="message {target_class}" id="message-{id}"
 sse-swap="replace-message-{id}" hx-swap="outerHTML"
 style="view-transition-name:{transition_name}">
-<div class="message-actions">{edit}{delete}{react}</div>
+<div class="message-actions">{edit}{delete}{copy}{react}</div>
 <div class="message-avatar">{picture}</div>
 <div class="message-main"><div class="author"><strong>{author}</strong><time>{created}</time></div>
 <div class="body">{body}</div>{attachments}<div class="reactions">{reactions}</div></div></article>"#,
@@ -635,6 +712,11 @@ style="view-transition-name:{transition_name}">
         },
         edit = edit,
         delete = delete,
+        copy = format_args!(
+            r#"<button type="button" title="Copy link"
+onclick="navigator.clipboard.writeText(location.origin+location.pathname+'?message={id}')">🔗</button>"#,
+            id = message.id
+        ),
         react = reaction_picker(message),
         picture = picture,
         author = format_args!(
@@ -698,7 +780,11 @@ function resize(){composer.style.height='auto';composer.style.height=Math.min(co
 composer.addEventListener('input',resize);
 composer.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();composer.form.requestSubmit();}});
 composer.addEventListener('dragover',e=>e.preventDefault());
-composer.addEventListener('drop',e=>{e.preventDefault();fileInput.files=e.dataTransfer.files;});
+composer.addEventListener('drop',e=>{
+  e.preventDefault();
+  fileInput.files=e.dataTransfer.files;
+  fileInput.dispatchEvent(new Event('change',{bubbles:true}));
+});
 document.addEventListener('click',e=>{
   const name=e.target.closest('.username')?.dataset.name;
   if(!name)return;
@@ -707,6 +793,18 @@ document.addEventListener('click',e=>{
   composer.setRangeText(mention,start,end,'end');
   composer.focus();
 });
+document.addEventListener('change',e=>{
+  const input=e.target.closest('.composer input[type=file]');
+  if(!input)return;
+  const preview=document.querySelector('.attachment-preview');
+  preview.replaceChildren();
+  for(const file of input.files){
+    if(!file.type.startsWith('image/'))continue;
+    const image=document.createElement('img');
+    image.src=URL.createObjectURL(file);image.alt=file.name;
+    preview.append(image);
+  }
+});
 </script>"#;
     shell(
         &thread.name,
@@ -714,12 +812,12 @@ document.addEventListener('click',e=>{
             r#"<main hx-ext="sse" sse-connect="/events?thread_id={id}">{header}<div class="layout"><aside class="sidebar"><h2>Threads</h2>
 <div id="thread-list" sse-swap="thread-list" hx-swap="innerHTML">{thread_list}</div>
 </aside><section class="chat"><h2>{name}</h2>
-<div id="messages" sse-swap="message" hx-swap="beforeend transition:true"
-hx-on::after-swap="this.scrollTop=this.scrollHeight">{messages}{older}</div>
+<div id="messages" sse-swap="message" hx-swap="beforeend transition:true">{messages}{older}</div>
 <form class="composer" action="/threads/{id}/messages" method="post" enctype="multipart/form-data"
 hx-post="/threads/{id}/messages" hx-swap="none" hx-on::after-request="this.reset(); resize()">
 {composer_picture}
 <textarea name="message" rows="1" maxlength="4096" placeholder="Write a message"></textarea>
+<div class="attachment-preview"></div>
 <div class="overlay"><label title="Attach file">＋<input type="file" name="files" multiple></label><button title="Send">Send</button></div>
 </form></section></div><script id="emoji-catalog" type="application/json">{emoji_catalog}</script>{target_script}{composer_script}</main>"#,
             header = header(user),
@@ -782,24 +880,24 @@ pub fn render_settings(user: &User, error: Option<&str>) -> String {
 }
 
 pub fn render_users(user: &User, users: &[User]) -> String {
-    let rows = users.iter().map(|u| format!(
-        r#"<article><strong>{}</strong> · {}{role}{kick}</article>"#,
-        escape_html(&u.name),
-        if u.id == user.id { "you" } else { "" },
-        role = if u.id != user.id {
-            format!(
-                r#"<form action="/users/{}/role" method="post"><select name="role"><option value="standard"{standard}>standard</option><option value="admin"{admin}>admin</option></select><button>Set role</button></form>"#,
-                u.id,
-                standard = if u.role == "standard" { " selected" } else { "" },
-                admin = if u.role == "admin" { " selected" } else { "" }
-            )
-        } else { String::new() },
-        kick = if u.id != user.id { format!(r#"<form action="/users/{}/kick" method="post"><button>Kick</button></form>"#,u.id) } else { String::new() }
-    )).collect::<String>();
+    let rows = users.iter().map(|u| {
+        let avatar = u.picture.as_deref().map(|p| format!(r#"<img class="avatar" src="{}" alt="">"#, escape_html(&picture_url(p))))
+            .unwrap_or_else(|| r#"<span class="avatar avatar-placeholder"></span>"#.into());
+        let actions = if user.role == "admin" && u.id != user.id {
+            let (role, label, icon) = match u.role.as_str() {
+                "unverified" => ("standard", "Approve account", "✓"),
+                "admin" => ("standard", "Make non-admin", "↓"),
+                _ => ("admin", "Make admin", "↑"),
+            };
+            format!(r#"<div class="user-actions"><form action="/users/{id}/role" method="post"><input type="hidden" name="role" value="{role}"><button title="{label}" aria-label="{label}">{icon}</button></form><form action="/users/{id}/kick" method="post"><button title="Kick" aria-label="Kick">×</button></form></div>"#, id=u.id)
+        } else { String::new() };
+        format!(r#"<tr><td>{avatar}</td><td>{}</td><td>{}</td><td>{}</td><td>{actions}</td></tr>"#,
+            escape_html(&u.name), escape_html(&u.email), escape_html(&u.role))
+    }).collect::<String>();
     shell(
         "Users",
         format!(
-            r#"<main>{header}<section class="panel"><h2>Users</h2>{rows}</section></main>"#,
+            r#"<main>{header}<section class="panel"><h2>Users</h2><div class="users-table-wrap"><table class="users-table"><thead><tr><th></th><th>Name</th><th>Email</th><th>Role</th><th>Actions</th></tr></thead><tbody>{rows}</tbody></table></div></section></main>"#,
             header = header(user),
             rows = rows
         ),

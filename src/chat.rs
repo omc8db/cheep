@@ -51,6 +51,15 @@ pub struct EditForm {
     message: String,
 }
 
+pub fn broadcast_system_message(state: &AppState, message_id: i64) {
+    let _ = state.messages.send(LiveMessage {
+        thread_id: 1,
+        event: "system-message".into(),
+        data: message_id.to_string(),
+    });
+    let _ = state.thread_updates.send(());
+}
+
 async fn parse_message_multipart(
     state: &AppState,
     mut multipart: Multipart,
@@ -413,7 +422,32 @@ pub async fn mark_all_read(
     };
     db_call(&state, move |db| db::mark_all_seen(db, user.id)).await?;
     let _ = state.thread_updates.send(());
-    Ok(Redirect::to("/threads/1").into_response())
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ArchivedQuery {
+    offset: i64,
+}
+
+pub async fn archived_threads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ArchivedQuery>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let threads = db_call(&state, move |db| {
+        db::load_archived_threads(db, user.id, query.offset, 5)
+    })
+    .await?;
+    Ok(Html(html::render_archived_fragment(
+        &threads,
+        query.offset + threads.len() as i64,
+        threads.len() == 5,
+    ))
+    .into_response())
 }
 
 pub async fn events(
@@ -426,13 +460,43 @@ pub async fn events(
     };
     let thread_id = query.thread_id;
     let message_receiver = state.messages.subscribe();
-    let message_stream = BroadcastStream::new(message_receiver).filter_map(move |result| {
-        result.ok().and_then(|message| {
-            (message.thread_id == thread_id).then(|| {
-                Ok::<Event, Infallible>(Event::default().event(message.event).data(message.data))
-            })
+    let message_state = state.clone();
+    let message_user = user.clone();
+    let message_stream = BroadcastStream::new(message_receiver)
+        .then(move |result| {
+            let state = message_state.clone();
+            let user = message_user.clone();
+            async move {
+                let message = result.ok()?;
+                if message.thread_id != thread_id {
+                    return None;
+                }
+                if message.event == "system-message" {
+                    let id = message.data.parse::<i64>().ok()?;
+                    let result = db_call(&state, move |db| {
+                        Ok((
+                            db::load_message(db, user.id, id)?,
+                            db::load_custom_emojis(db)?,
+                        ))
+                    })
+                    .await;
+                    return match result {
+                        Ok((Some(message), emojis)) => Some(Ok(Event::default()
+                            .event("message")
+                            .data(html::live_message_html(&message, &user, &emojis)))),
+                        Ok((None, _)) => None,
+                        Err(_) => {
+                            eprintln!("could not render system message {id}");
+                            None
+                        }
+                    };
+                }
+                Some(Ok::<Event, Infallible>(
+                    Event::default().event(message.event).data(message.data),
+                ))
+            }
         })
-    });
+        .filter_map(|event| event);
 
     let thread_receiver = state.thread_updates.subscribe();
     let state_for_thread_stream = state.clone();

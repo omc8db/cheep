@@ -128,8 +128,15 @@ pub fn delete_uploads(uploads_dir: &Path, message_id: i64) {
 
 pub async fn serve(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     AxumPath(path): AxumPath<String>,
 ) -> Result<Response, AppError> {
+    let user = crate::auth::current_user(&state, &headers)
+        .await?
+        .ok_or_else(AppError::unauthorized)?;
+    if user.role != "admin" && user.role != "standard" {
+        return Err(AppError::unauthorized());
+    }
     let relative = Path::new(&path);
     if relative
         .components()

@@ -10,7 +10,7 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 * 40MB RAM
 * 15MB free disk space + room for image uploads
 * Probably a CPU
-* Reachable public IP if you want to put it on the internet*
+* Reachable public IP if you want to put it on the internet
 
 ## Feature Roadmap
 
@@ -20,7 +20,8 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 [x] Admin actions (manage users, remove messages)
 [x] Reacts, including custom emoji
 [x] Nesting Threads
-[ ] Unread message indicators and Mentions
+[x] Unread message indicators and Mentions
+[ ] User tag groups
 [ ] Aarch64 cross-compilation
 [ ] Push Notifications
 [ ] Progressive Web App
@@ -41,9 +42,13 @@ You can just copy it and go.
 ## Run
 
 ```sh
-CHEEP_DB_PATH=cheep.sqlite3 CHEEP_BIND=0.0.0.0:3000 ./target/release/cheep
+CHEEP_ADMIN_USERNAME=admin CHEEP_ADMIN_EMAIL=admin@example.com \
+CHEEP_ADMIN_PASSWORD='choose-a-password' ./target/release/cheep
 ```
 
+- A new database requires `CHEEP_ADMIN_USERNAME`, `CHEEP_ADMIN_EMAIL` and
+  `CHEEP_ADMIN_PASSWORD` (8–128 bytes); they are not needed on subsequent starts.
+- New registrations require admin approval.
 - `CHEEP_DB_PATH` defaults to `cheep.sqlite3`.
 - `CHEEP_BIND` defaults to `0.0.0.0:3000`.
 - `CHEEP_UPLOADS_DIR` defaults to `uploads`.
@@ -56,13 +61,12 @@ Open `http://localhost:3000`.
 To create a local bird-themed demo database:
 
 ```sh
-CHEEP_DB_PATH=cheep.sqlite3 CHEEP_SEED_TEST_DB=1 cargo run
+CHEEP_ADMIN_USERNAME=admin CHEEP_ADMIN_EMAIL=admin@example.com \
+CHEEP_ADMIN_PASSWORD='choose-a-password' CHEEP_SEED_TEST_DB=1 cargo run
 ```
 
 The seeded admin login is `admin.sparrow@example.test` with password
-`test-password`. The seed includes 20 users, 11 child threads, 80 messages per
-thread, external profile pictures, image markdown, and reactions. Stop the
-server after startup; the database remains at `cheep.sqlite3`.
+`test-password`.
 
 ## Test
 
@@ -76,3 +80,7 @@ Yes! Extremely cheaply! My budget was two whole dollars.
 
 If you go in with two dollars and no supervision your results
 may vary.
+
+## Should I use this?
+
+I make no guarantees about anything, but it's good enough for me.

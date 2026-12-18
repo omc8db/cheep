@@ -7,8 +7,9 @@ use axum::{
 };
 use axum_extra::extract::Multipart;
 use serde::Deserialize;
+use std::time::{Duration, Instant};
 
-use crate::{AppError, AppState, db, db_call, html, upload};
+use crate::{AppError, AppState, LoginAttempts, chat, db, db_call, html, upload};
 
 #[derive(Deserialize)]
 pub struct LoginForm {
@@ -46,7 +47,7 @@ fn random_session_id() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
 
-fn hash_password(password: &str) -> Result<String, AppError> {
+pub fn hash_password(password: &str) -> Result<String, AppError> {
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
@@ -60,6 +61,34 @@ fn verify_password(password: &str, hash: &str) -> bool {
     Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok()
+}
+
+fn reserve_login(attempts: &mut LoginAttempts, email: &str, now: Instant, token: u128) -> bool {
+    attempts.retain(|_, entries| {
+        entries.retain(|(time, _)| now.duration_since(*time) < Duration::from_secs(300));
+        !entries.is_empty()
+    });
+    if attempts
+        .get(email)
+        .is_some_and(|entries| entries.len() >= 5)
+        || (!attempts.contains_key(email) && attempts.len() >= 10_000)
+    {
+        return false;
+    }
+    attempts
+        .entry(email.to_owned())
+        .or_default()
+        .push_back((now, token));
+    true
+}
+
+fn release_login(attempts: &mut LoginAttempts, email: &str, token: u128) {
+    if let Some(entries) = attempts.get_mut(email) {
+        entries.retain(|(_, id)| *id != token);
+        if entries.is_empty() {
+            attempts.remove(email);
+        }
+    }
 }
 
 fn cookie_header(state: &AppState, value: &str, clear: bool) -> String {
@@ -103,10 +132,12 @@ pub async fn index(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    if current_user(&state, &headers).await?.is_some() {
-        Ok(Redirect::to("/threads/1").into_response())
-    } else {
-        Ok(Html(html::render_landing()).into_response())
+    match current_user(&state, &headers).await? {
+        Some(user) if user.role != "admin" && user.role != "standard" => {
+            Ok(Html(html::render_waiting()).into_response())
+        }
+        Some(_) => Ok(Redirect::to("/threads/1").into_response()),
+        None => Ok(Html(html::render_landing()).into_response()),
     }
 }
 
@@ -115,7 +146,7 @@ pub async fn login_page(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     if current_user(&state, &headers).await?.is_some() {
-        Ok(Redirect::to("/threads/1").into_response())
+        Ok(Redirect::to("/").into_response())
     } else {
         Ok(Html(html::render_login(None)).into_response())
     }
@@ -126,7 +157,7 @@ pub async fn register_page(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     if current_user(&state, &headers).await?.is_some() {
-        Ok(Redirect::to("/threads/1").into_response())
+        Ok(Redirect::to("/").into_response())
     } else {
         Ok(Html(html::render_register(None)).into_response())
     }
@@ -137,20 +168,49 @@ pub async fn login(
     Form(form): Form<LoginForm>,
 ) -> Result<Response, AppError> {
     let email = form.email.trim().to_lowercase();
-    let user = db_call(&state, move |db| db::find_user_by_email(db, &email)).await?;
-    let Some(user) = user else {
+    if email.len() > 254 {
+        return Err(AppError::bad_request("invalid login"));
+    }
+    let token = rand::random::<u128>();
+    {
+        let mut attempts = state
+            .login_attempts
+            .lock()
+            .map_err(|_| AppError::internal("login limiter lock poisoned"))?;
+        if !reserve_login(&mut attempts, &email, Instant::now(), token) {
+            return Ok((
+                StatusCode::TOO_MANY_REQUESTS,
+                Html(html::render_login(Some(
+                    "Too many login attempts. Try again later.",
+                ))),
+            )
+                .into_response());
+        }
+    }
+    let lookup_email = email.clone();
+    let user = db_call(&state, move |db| db::find_user_by_email(db, &lookup_email)).await?;
+    let hash = user
+        .as_ref()
+        .map(|u| u.password_hash.clone())
+        .unwrap_or_else(|| state.dummy_password_hash.clone());
+    let valid = tokio::task::spawn_blocking(move || verify_password(&form.password, &hash))
+        .await
+        .map_err(AppError::task)?;
+    if !valid || user.is_none() {
         return Ok((
             StatusCode::UNAUTHORIZED,
             Html(html::render_login(Some("Invalid email or password"))),
         )
             .into_response());
-    };
-    if !verify_password(&form.password, &user.password_hash) {
-        return Ok((
-            StatusCode::UNAUTHORIZED,
-            Html(html::render_login(Some("Invalid email or password"))),
-        )
-            .into_response());
+    }
+
+    let user = user.expect("verified user exists");
+    {
+        let mut attempts = state
+            .login_attempts
+            .lock()
+            .map_err(|_| AppError::internal("login limiter lock poisoned"))?;
+        release_login(&mut attempts, &email, token);
     }
 
     let id = random_session_id();
@@ -171,6 +231,7 @@ pub async fn register(
     if name.is_empty()
         || name.len() > 100
         || !email.contains('@')
+        || email.len() > 254
         || form.password.len() < 8
         || form.password.len() > 128
         || form.password != form.password_confirm
@@ -198,17 +259,18 @@ pub async fn register(
             .into_response());
     }
 
-    let user_id = db_call(&state, move |db| {
+    let (user_id, message_id) = db_call(&state, move |db| {
         db::create_user(db, &name, &email, &password_hash)
     })
     .await?;
+    chat::broadcast_system_message(&state, message_id);
     let id = random_session_id();
     let session_id = id.clone();
     db_call(&state, move |db| {
         db::create_session(db, user_id, &session_id)
     })
     .await?;
-    redirect_with_cookie(&state, "/threads/1", Some(&id))
+    redirect_with_cookie(&state, "/", Some(&id))
 }
 
 pub async fn logout(
@@ -328,4 +390,45 @@ pub async fn change_password(
     })
     .await?;
     Ok(Redirect::to("/settings").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_limit_expires_and_success_does_not_clear_other_attempts() {
+        let mut attempts = LoginAttempts::new();
+        let start = Instant::now();
+        for token in 0..5 {
+            assert!(reserve_login(&mut attempts, "user", start, token));
+        }
+        assert!(reserve_login(&mut attempts, "other", start, 7));
+        assert!(!reserve_login(
+            &mut attempts,
+            "user",
+            start + Duration::from_secs(299),
+            6
+        ));
+        release_login(&mut attempts, "user", 0);
+        assert!(reserve_login(
+            &mut attempts,
+            "user",
+            start + Duration::from_secs(299),
+            8
+        ));
+        assert!(!reserve_login(
+            &mut attempts,
+            "user",
+            start + Duration::from_secs(299),
+            9
+        ));
+        assert!(reserve_login(
+            &mut attempts,
+            "user",
+            start + Duration::from_secs(300),
+            10
+        ));
+        assert_eq!(attempts["user"].len(), 2);
+    }
 }

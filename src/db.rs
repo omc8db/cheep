@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 pub struct User {
     pub id: i64,
     pub name: String,
+    pub email: String,
     pub password_hash: String,
     pub picture: Option<String>,
     pub role: String,
@@ -98,12 +99,39 @@ pub struct Emoji {
     pub filename: Option<String>,
 }
 
-pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
+pub struct BootstrapAdmin {
+    pub name: String,
+    pub email: String,
+    pub password: String,
+}
+
+pub fn open_database(
+    path: &Path,
+    admin: Option<&BootstrapAdmin>,
+) -> Result<Connection, Box<dyn Error>> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
 
     let db = Connection::open(path)?;
+    let is_new = !db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if is_new {
+        let admin = admin.ok_or("CHEEP_ADMIN_USERNAME, CHEEP_ADMIN_PASSWORD and CHEEP_ADMIN_EMAIL are required for a new database")?;
+        if admin.name.trim().is_empty()
+            || admin.name.len() > 100
+            || !admin.email.trim().contains('@')
+            || admin.email.trim().len() > 254
+            || admin.email.trim().eq_ignore_ascii_case("legacy@localhost")
+            || admin.password.len() < 8
+            || admin.password.len() > 128
+        {
+            return Err("invalid bootstrap admin details".into());
+        }
+    }
     db.execute_batch(
         "
         PRAGMA journal_mode = WAL;
@@ -115,6 +143,7 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
         PRAGMA mmap_size = 0;
         PRAGMA temp_store = MEMORY;
         PRAGMA foreign_keys = ON;
+        BEGIN IMMEDIATE;
 
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY,
@@ -188,6 +217,7 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
     migrate_legacy_users(&db)?;
     migrate_legacy_last_seen(&db)?;
     migrate_legacy_threads(&db)?;
+    migrate_system_messages(&db)?;
     db.execute_batch(
         "
         CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
@@ -202,7 +232,7 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
 
         UPDATE messages
         SET user_id = (SELECT id FROM users WHERE email = 'legacy@localhost')
-        WHERE user_id IS NULL;
+        WHERE user_id IS NULL AND is_system = 0;
 
         UPDATE threads
         SET last_message_id = (
@@ -238,7 +268,33 @@ pub fn open_database(path: &Path) -> Result<Connection, Box<dyn Error>> {
 
     seed_standard_emojis(&db)?;
 
+    if is_new {
+        let admin = admin.expect("bootstrap admin validated");
+        let hash = Argon2::default()
+            .hash_password(admin.password.as_bytes())
+            .map_err(|_| "could not hash bootstrap password")?
+            .to_string();
+        db.execute(
+            "INSERT INTO users (name, email, password_hash, role) VALUES (?1, ?2, ?3, 'admin')",
+            params![admin.name.trim(), admin.email.trim().to_lowercase(), hash],
+        )?;
+    }
+    db.execute_batch("COMMIT")?;
     Ok(db)
+}
+
+fn migrate_system_messages(db: &Connection) -> rusqlite::Result<()> {
+    let columns = db
+        .prepare("PRAGMA table_info(messages)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !columns.iter().any(|name| name == "is_system") {
+        db.execute(
+            "ALTER TABLE messages ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 fn migrate_legacy_users(db: &Connection) -> rusqlite::Result<()> {
@@ -331,7 +387,7 @@ fn migrate_legacy_threads(db: &Connection) -> rusqlite::Result<()> {
 
 pub fn find_user_by_email(db: &Connection, email: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(
-        "SELECT id, name, password_hash, picture, role
+        "SELECT id, name, password_hash, picture, role, email
          FROM users WHERE email = ?1",
         [email],
         |row| {
@@ -341,6 +397,7 @@ pub fn find_user_by_email(db: &Connection, email: &str) -> rusqlite::Result<Opti
                 password_hash: row.get(2)?,
                 picture: row.get(3)?,
                 role: row.get(4)?,
+                email: row.get(5)?,
             })
         },
     )
@@ -352,23 +409,30 @@ pub fn create_user(
     name: &str,
     email: &str,
     password_hash: &str,
-) -> rusqlite::Result<i64> {
-    let role = if db.query_row(
-        "SELECT COUNT(*) FROM users WHERE email != 'legacy@localhost'",
-        [],
-        |row| row.get::<_, i64>(0),
-    )? == 0
-    {
-        "admin"
-    } else {
-        "standard"
-    };
+) -> rusqlite::Result<(i64, i64)> {
+    let tx = db.unchecked_transaction()?;
     db.execute(
         "INSERT INTO users (name, email, password_hash, role)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![name, email, password_hash, role],
+         VALUES (?1, ?2, ?3, 'unverified')",
+        params![name, email, password_hash],
     )?;
-    Ok(db.last_insert_rowid())
+    let id = db.last_insert_rowid();
+    let message_id = insert_system_message(
+        db,
+        &format!("User {name} ({email}) requested to join the server. An admin must approve."),
+    )?;
+    tx.commit()?;
+    Ok((id, message_id))
+}
+
+fn insert_system_message(db: &Connection, content: &str) -> rusqlite::Result<i64> {
+    db.execute(
+        "INSERT INTO messages (thread_id, content, is_system) VALUES (1, ?1, 1)",
+        [content],
+    )?;
+    let id = db.last_insert_rowid();
+    db.execute("UPDATE threads SET last_message_id = ?1 WHERE id = 1", [id])?;
+    Ok(id)
 }
 
 pub fn update_user_profile(
@@ -405,7 +469,7 @@ pub fn update_user_password(
 
 pub fn find_user_by_session(db: &Connection, session_id: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(
-        "SELECT users.id, users.name, users.password_hash, users.picture, users.role
+        "SELECT users.id, users.name, users.password_hash, users.picture, users.role, users.email
          FROM sessions
          JOIN users ON users.id = sessions.user_id
          WHERE sessions.id = ?1 AND sessions.expires_at > datetime('now')",
@@ -417,6 +481,7 @@ pub fn find_user_by_session(db: &Connection, session_id: &str) -> rusqlite::Resu
                 password_hash: row.get(2)?,
                 picture: row.get(3)?,
                 role: row.get(4)?,
+                email: row.get(5)?,
             })
         },
     )
@@ -478,6 +543,40 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
     })?;
     let threads = rows.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(order_threads(threads))
+}
+
+pub fn load_archived_threads(
+    db: &Connection,
+    user_id: i64,
+    offset: i64,
+    limit: i64,
+) -> rusqlite::Result<Vec<Thread>> {
+    let mut statement = db.prepare(
+        "SELECT threads.id, threads.name, threads.parent_id,
+                EXISTS(
+                    SELECT 1 FROM mutes
+                    WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
+                ),
+                0, 0, threads.archived,
+                COALESCE(threads.last_message_id, 0)
+         FROM threads
+         WHERE threads.archived = 1
+         ORDER BY COALESCE(threads.last_message_id, 0) DESC, threads.id DESC
+         LIMIT ?2 OFFSET ?3",
+    )?;
+    let rows = statement.query_map(params![user_id, limit, offset], |row| {
+        Ok(Thread {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            parent_id: row.get(2)?,
+            muted: row.get(3)?,
+            unread: row.get(4)?,
+            tagged: row.get(5)?,
+            archived: row.get(6)?,
+            last_message_id: row.get(7)?,
+        })
+    })?;
+    rows.collect()
 }
 
 fn order_threads(threads: Vec<Thread>) -> Vec<Thread> {
@@ -549,7 +648,7 @@ pub fn load_messages(
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
     let mut statement = db.prepare(
-        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
+        "SELECT messages.id, messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
                 users.picture,
                 messages.created_at, messages.content, messages.attachments,
                 COALESCE((
@@ -618,7 +717,7 @@ pub fn load_messages_before(
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
     let mut statement = db.prepare(
-        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
+        "SELECT messages.id, messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
                 users.picture,
                 messages.created_at, messages.content, messages.attachments,
                 COALESCE((
@@ -684,7 +783,7 @@ pub fn load_message(
     message_id: i64,
 ) -> rusqlite::Result<Option<Message>> {
     db.query_row(
-        "SELECT messages.id, messages.user_id, COALESCE(users.name, 'Legacy'),
+        "SELECT messages.id, messages.user_id, CASE WHEN messages.is_system = 1 THEN 'System' ELSE COALESCE(users.name, 'Legacy') END,
                 users.picture,
                 messages.created_at, messages.content, messages.attachments,
                 COALESCE((
@@ -913,8 +1012,9 @@ pub fn toggle_archive(db: &Connection, thread_id: i64) -> rusqlite::Result<bool>
 
 pub fn load_users(db: &Connection) -> rusqlite::Result<Vec<User>> {
     let mut statement = db.prepare(
-        "SELECT id, name, password_hash, picture, role
-         FROM users WHERE email != 'legacy@localhost' ORDER BY name",
+        "SELECT id, name, password_hash, picture, role, email
+         FROM users WHERE email != 'legacy@localhost'
+         ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END, name COLLATE NOCASE, id",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(User {
@@ -923,6 +1023,7 @@ pub fn load_users(db: &Connection) -> rusqlite::Result<Vec<User>> {
             password_hash: row.get(2)?,
             picture: row.get(3)?,
             role: row.get(4)?,
+            email: row.get(5)?,
         })
     })?;
     rows.collect()
@@ -946,9 +1047,9 @@ pub fn set_user_role(
     admin_id: i64,
     target_id: i64,
     role: &str,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<Option<Option<i64>>> {
     if role != "standard" && role != "admin" {
-        return Ok(false);
+        return Ok(None);
     }
     let admin = db.query_row(
         "SELECT role = 'admin' FROM users WHERE id = ?1",
@@ -956,12 +1057,40 @@ pub fn set_user_role(
         |row| row.get::<_, bool>(0),
     )?;
     if !admin || admin_id == target_id {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(db.execute(
+    let tx = db.unchecked_transaction()?;
+    let target: Option<(String, String)> = db
+        .query_row(
+            "SELECT name, role FROM users WHERE id = ?1",
+            [target_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((target_name, old_role)) = target else {
+        return Ok(None);
+    };
+    if old_role == "unverified" && role != "standard" {
+        return Ok(None);
+    }
+    db.execute(
         "UPDATE users SET role = ?1 WHERE id = ?2",
         params![role, target_id],
-    )? == 1)
+    )?;
+    let message_id = if old_role == "unverified" {
+        let admin_name: String =
+            db.query_row("SELECT name FROM users WHERE id = ?1", [admin_id], |row| {
+                row.get(0)
+            })?;
+        Some(insert_system_message(
+            db,
+            &format!("Admin {admin_name} approved {target_name}. Welcome!"),
+        )?)
+    } else {
+        None
+    };
+    tx.commit()?;
+    Ok(Some(message_id))
 }
 
 pub fn load_emojis(db: &Connection) -> rusqlite::Result<Vec<Emoji>> {
@@ -1064,10 +1193,6 @@ pub fn load_reaction_leaderboard(db: &Connection) -> rusqlite::Result<Vec<(Emoji
 }
 
 pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
-    let password_hash = Argon2::default()
-        .hash_password(b"test-password")
-        .map_err(|_| rusqlite::Error::InvalidQuery)?
-        .to_string();
     let users = [
         ("Admin Sparrow", "admin.sparrow@example.test", "admin"),
         ("Blue Jay", "blue.jay@example.test", "standard"),
@@ -1091,6 +1216,10 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
         ("Falcon", "falcon@example.test", "standard"),
     ];
     for (index, (name, email, role)) in users.into_iter().enumerate() {
+        let password_hash = Argon2::default()
+            .hash_password(b"test-password")
+            .map_err(|_| rusqlite::Error::InvalidQuery)?
+            .to_string();
         db.execute(
             "INSERT OR IGNORE INTO users (name, email, password_hash, role)
              VALUES (?1, ?2, ?3, ?4)",

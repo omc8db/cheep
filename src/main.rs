@@ -8,6 +8,7 @@ mod search;
 mod upload;
 
 use std::{
+    collections::{HashMap, VecDeque},
     env,
     error::Error,
     net::SocketAddr,
@@ -31,6 +32,8 @@ const HTMX_JS: &str = include_str!("../static/htmx.min.js");
 const SSE_JS: &str = include_str!("../static/sse.js");
 const THIRD_PARTY_LICENSES: &str = include_str!("../static/THIRD_PARTY_LICENSES.txt");
 
+type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
+
 #[derive(Clone)]
 pub struct AppState {
     db: Arc<Mutex<Connection>>,
@@ -39,6 +42,8 @@ pub struct AppState {
     upload_dir: PathBuf,
     max_upload_bytes: usize,
     secure_cookies: bool,
+    login_attempts: Arc<Mutex<LoginAttempts>>,
+    dummy_password_hash: String,
 }
 
 #[derive(Clone)]
@@ -48,6 +53,7 @@ pub struct LiveMessage {
     pub data: String,
 }
 
+#[derive(Debug)]
 pub struct AppError {
     status: StatusCode,
     message: String,
@@ -160,6 +166,24 @@ async fn request_logger(request: Request, next: middleware::Next) -> Response {
     response
 }
 
+async fn verification_gate(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: Request,
+    next: middleware::Next,
+) -> Response {
+    let path = request.uri().path();
+    if matches!(path, "/" | "/logout" | "/htmx.js" | "/sse.js") {
+        return next.run(request).await;
+    }
+    match auth::current_user(&state, request.headers()).await {
+        Ok(Some(user)) if user.role != "admin" && user.role != "standard" => {
+            Redirect::to("/").into_response()
+        }
+        Ok(_) => next.run(request).await,
+        Err(error) => error.into_response(),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let db_path = env::var_os("CHEEP_DB_PATH")
@@ -177,7 +201,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .ok()
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
 
-    let db = db::open_database(&db_path)?;
+    let admin = match (
+        env::var("CHEEP_ADMIN_USERNAME"),
+        env::var("CHEEP_ADMIN_EMAIL"),
+        env::var("CHEEP_ADMIN_PASSWORD"),
+    ) {
+        (Ok(name), Ok(email), Ok(password)) => Some(db::BootstrapAdmin {
+            name,
+            email,
+            password,
+        }),
+        _ => None,
+    };
+    let db = db::open_database(&db_path, admin.as_ref())?;
+    drop(admin);
     if env::var("CHEEP_SEED_TEST_DB")
         .ok()
         .is_some_and(|value| value == "1")
@@ -193,6 +230,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         upload_dir: upload_dir.clone(),
         max_upload_bytes,
         secure_cookies,
+        login_attempts: Arc::new(Mutex::new(HashMap::new())),
+        dummy_password_hash: auth::hash_password("dummy password for absent accounts")
+            .map_err(|_| "could not initialize login verification")?,
     };
 
     let app = Router::new()
@@ -222,6 +262,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/threads/{id}/mute", post(chat::toggle_mute))
         .route("/threads/{id}/archive", post(chat::toggle_archive))
         .route("/threads/read", post(chat::mark_all_read))
+        .route("/threads/archived", get(chat::archived_threads))
         .route("/search", get(search::search))
         .route("/search/results", get(search::search_results))
         .route("/htmx.js", get(htmx_js))
@@ -229,6 +270,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/licenses.txt", get(licenses))
         .route("/favicon.ico", get(favicon))
         .route("/uploads/{*path}", get(upload::serve))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            verification_gate,
+        ))
         .with_state(state)
         .layer(middleware::from_fn(request_logger));
 
@@ -244,13 +289,91 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bootstrap_registration_and_approval() {
+        let path =
+            env::temp_dir().join(format!("cheep-accounts-{}.sqlite3", rand::random::<u128>()));
+        assert!(db::open_database(&path, None).is_err());
+        let admin = db::BootstrapAdmin {
+            name: "Admin".into(),
+            email: "ADMIN@example.test".into(),
+            password: "password".into(),
+        };
+        let conn = db::open_database(&path, Some(&admin)).unwrap();
+        let owner = db::find_user_by_email(&conn, "admin@example.test")
+            .unwrap()
+            .unwrap();
+        assert_eq!(owner.role, "admin");
+        let (user_id, request_id) =
+            db::create_user(&conn, "Wren", "wren@example.test", "hash").unwrap();
+        assert_eq!(
+            db::find_user_by_email(&conn, "wren@example.test")
+                .unwrap()
+                .unwrap()
+                .role,
+            "unverified"
+        );
+        let request = db::load_message(&conn, owner.id, request_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(request.author_name, "System");
+        assert_eq!(
+            request.content,
+            "User Wren (wren@example.test) requested to join the server. An admin must approve."
+        );
+        assert!(
+            db::set_user_role(&conn, owner.id, user_id, "admin")
+                .unwrap()
+                .is_none()
+        );
+        let approval_id = db::set_user_role(&conn, owner.id, user_id, "standard")
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let approval = db::load_message(&conn, owner.id, approval_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(approval.author_name, "System");
+        assert_eq!(approval.content, "Admin Admin approved Wren. Welcome!");
+        assert_eq!(
+            db::set_user_role(&conn, owner.id, user_id, "admin").unwrap(),
+            Some(None)
+        );
+        drop(conn);
+        let conn = db::open_database(&path, None).unwrap();
+        assert_eq!(
+            db::load_message(&conn, owner.id, request_id)
+                .unwrap()
+                .unwrap()
+                .author_name,
+            "System"
+        );
+        drop(conn);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn password_hashes_have_distinct_salts() {
+        let first = auth::hash_password("same password").unwrap();
+        let second = auth::hash_password("same password").unwrap();
+        assert_ne!(first, second);
+        let first = argon2::PasswordHash::new(&first).unwrap();
+        let second = argon2::PasswordHash::new(&second).unwrap();
+        assert_ne!(first.salt, second.salt);
+    }
+
+    #[test]
     fn database_uses_sd_card_friendly_pragmas() {
         let path = env::temp_dir().join(format!(
             "cheep-test-{}-{}.db",
             std::process::id(),
             rand::random::<u128>()
         ));
-        let db = db::open_database(&path).expect("database should initialize");
+        let admin = db::BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = db::open_database(&path, Some(&admin)).expect("database should initialize");
 
         let journal_mode: String = db
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
