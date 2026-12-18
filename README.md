@@ -14,19 +14,19 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 
 ## Feature Roadmap
 
-[x] User Accounts
-[x] Messaging
-[x] Image and File Uploads
-[x] Admin actions (manage users, remove messages)
-[x] Reacts, including custom emoji
-[x] Nesting Threads
-[x] Unread message indicators and Mentions
-[ ] User tag groups
-[ ] Aarch64 cross-compilation
-[ ] Benchmarking
-[ ] Push Notifications
-[ ] Progressive Web App
-[ ] OIDC Sign-in
+- [x] User Accounts
+- [x] Messaging
+- [x] Image and File Uploads
+- [x] Admin actions (manage users, remove messages)
+- [x] Reacts, including custom emoji
+- [x] Nesting Threads
+- [x] Unread message indicators and Mentions
+- [ ] User tag groups
+- [ ] Aarch64 cross-compilation
+- [ ] Benchmarking
+- [ ] Push Notifications
+- [ ] Progressive Web App
+- [ ] OIDC Sign-in
 
 ## Build
 
