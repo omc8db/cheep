@@ -23,7 +23,7 @@ use crate::{
 #[derive(Deserialize)]
 pub struct ThreadForm {
     name: String,
-    parent: i64,
+    parent: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -133,6 +133,7 @@ pub async fn thread_page(
     .await?;
     let emojis = db_call(&state, db::load_emojis).await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let users = db_call(&state, db::load_users).await?;
     if let Some(latest) = messages.last() {
         let latest_id = latest.id;
         db_call(&state, move |db| {
@@ -146,16 +147,30 @@ pub async fn thread_page(
         .find(|item| item.id == thread_id)
         .is_some_and(|item| item.muted);
 
-    Ok(Html(html::render_chat(
-        &user,
-        &thread,
-        &threads,
-        &messages,
-        query.message,
-        &emojis,
-        &custom_emojis,
-    ))
-    .into_response())
+    let rendered = if headers.get("hx-request").is_some() {
+        html::render_chat_layout(
+            &user,
+            &thread,
+            &threads,
+            &messages,
+            query.message,
+            &emojis,
+            &custom_emojis,
+            &users,
+        )
+    } else {
+        html::render_chat(
+            &user,
+            &thread,
+            &threads,
+            &messages,
+            query.message,
+            &emojis,
+            &custom_emojis,
+            &users,
+        )
+    };
+    Ok(Html(rendered).into_response())
 }
 
 pub async fn create_thread(
@@ -170,15 +185,14 @@ pub async fn create_thread(
     if name.is_empty() || name.len() > 100 {
         return Err(AppError::bad_request("invalid thread name"));
     }
-    let parent = db_call(&state, move |db| db::find_thread(db, form.parent)).await?;
-    if parent.is_none() {
-        return Err(AppError::bad_request("invalid parent thread"));
+    if let Some(parent_id) = form.parent {
+        let parent = db_call(&state, move |db| db::find_thread(db, parent_id)).await?;
+        if parent.is_none() {
+            return Err(AppError::bad_request("invalid parent thread"));
+        }
     }
     let name = name.to_owned();
-    let thread_id = db_call(&state, move |db| {
-        db::create_thread(db, &name, Some(form.parent))
-    })
-    .await?;
+    let thread_id = db_call(&state, move |db| db::create_thread(db, &name, form.parent)).await?;
     let _ = state.thread_updates.send(());
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }

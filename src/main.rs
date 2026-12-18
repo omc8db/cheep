@@ -30,6 +30,7 @@ use tokio::{net::TcpListener, sync::broadcast};
 
 const HTMX_JS: &str = include_str!("../static/htmx.min.js");
 const SSE_JS: &str = include_str!("../static/sse.js");
+const CSS: &str = include_str!("templates/style.css");
 const THIRD_PARTY_LICENSES: &str = include_str!("../static/THIRD_PARTY_LICENSES.txt");
 
 type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
@@ -141,6 +142,17 @@ async fn sse_js() -> impl IntoResponse {
     )
 }
 
+async fn style_css() -> impl IntoResponse {
+    let css = format!("{CSS}{}", html::syntect_css());
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        css,
+    )
+}
+
 async fn licenses() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -172,7 +184,10 @@ async fn verification_gate(
     next: middleware::Next,
 ) -> Response {
     let path = request.uri().path();
-    if matches!(path, "/" | "/logout" | "/htmx.js" | "/sse.js") {
+    if matches!(
+        path,
+        "/" | "/logout" | "/htmx.js" | "/sse.js" | "/style.css"
+    ) {
         return next.run(request).await;
     }
     match auth::current_user(&state, request.headers()).await {
@@ -267,6 +282,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/search/results", get(search::search_results))
         .route("/htmx.js", get(htmx_js))
         .route("/sse.js", get(sse_js))
+        .route("/style.css", get(style_css))
         .route("/licenses.txt", get(licenses))
         .route("/favicon.ico", get(favicon))
         .route("/uploads/{*path}", get(upload::serve))

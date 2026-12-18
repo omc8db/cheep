@@ -1,37 +1,220 @@
 
-const composer=document.querySelector('.composer textarea');
-const fileInput=document.querySelector('.composer input[type=file]');
-function resize(){composer.style.height='auto';composer.style.height=Math.min(composer.scrollHeight,160)+'px';}
-function clearComposer(){
-  composer.form.reset();
-  document.querySelector('.attachment-preview').replaceChildren();
-  resize();
+function initComposer(root){
+  const composer=root?.querySelector('.composer textarea');
+  const fileInput=root?.querySelector('.composer input[type=file]');
+  if(!composer||!fileInput)return;
+  const preview=root.querySelector('.attachment-preview');
+  let selectedFiles=[];
+  const userCatalog=JSON.parse(root.querySelector('#user-catalog')?.textContent||'[]');
+  const mentionPopup=document.createElement('div');
+  mentionPopup.className='mention-popup';
+  mentionPopup.setAttribute('popover','auto');
+  mentionPopup.innerHTML='<div class="mention-options"></div><input type="search" placeholder="Find a person" aria-label="Find a person" autocomplete="off">';
+  root.append(mentionPopup);
+  const mentionInput=mentionPopup.querySelector('input');
+  let mentionStart=-1;
+  const closeMentions=()=>{
+    if(mentionPopup.matches(':popover-open'))mentionPopup.hidePopover();
+  };
+  const insertMention=user=>{
+    const end=composer.selectionStart;
+    composer.setRangeText('@'+user.name+' ',mentionStart,end,'end');
+    closeMentions();
+    resize();
+    composer.focus();
+  };
+  const showMentions=filter=>{
+    const options=mentionPopup.querySelector('.mention-options');
+    options.replaceChildren();
+    const term=filter.toLocaleLowerCase();
+    for(const user of userCatalog.filter(user=>user.name.toLocaleLowerCase().includes(term))){
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='mention-choice';
+      if(user.picture){
+        const avatar=document.createElement('img');
+        avatar.src=user.picture;
+        avatar.alt='';
+        button.append(avatar);
+      }else{
+        const avatar=document.createElement('span');
+        avatar.className='mention-avatar-fallback';
+        avatar.textContent=user.name.charAt(0);
+        button.append(avatar);
+      }
+      const name=document.createElement('span');
+      name.textContent=user.name;
+      button.append(name);
+      button.addEventListener('click',()=>insertMention(user));
+      options.append(button);
+    }
+    if(!mentionPopup.matches(':popover-open'))mentionPopup.showPopover();
+    requestAnimationFrame(()=>{
+      const anchor=composer.getBoundingClientRect();
+      const bounds=mentionPopup.getBoundingClientRect();
+      mentionPopup.style.inset='auto';
+      mentionPopup.style.margin='0';
+      mentionPopup.style.left=Math.max(8,Math.min(anchor.left,innerWidth-bounds.width-8))+'px';
+      mentionPopup.style.top=Math.max(8,anchor.top-bounds.height-8)+'px';
+    });
+  };
+  const detectMention=()=>{
+    const before=composer.value.slice(0,composer.selectionStart);
+    const match=before.match(/(?:^|\s)@([^\n@]*)$/);
+    if(!match){
+      closeMentions();
+      mentionStart=-1;
+      return;
+    }
+    mentionStart=composer.selectionStart-match[1].length-1;
+    mentionInput.value=match[1];
+    showMentions(match[1]);
+  };
+  const resize=()=>{
+    composer.style.height='auto';
+    composer.style.height=Math.min(composer.scrollHeight,160)+'px';
+  };
+  window.clearComposer=()=>{
+    composer.form.reset();
+    selectedFiles=[];
+    preview.replaceChildren();
+    resize();
+  };
+  const syncFiles=()=>{
+    const transfer=new DataTransfer();
+    selectedFiles.forEach(file=>transfer.items.add(file));
+    fileInput.files=transfer.files;
+  };
+  const renderAttachments=()=>{
+    preview.replaceChildren();
+    selectedFiles.forEach((file,index)=>{
+      const item=document.createElement('div');
+      item.className='attachment-preview-item';
+      if(file.type.startsWith('image/')){
+        const image=document.createElement('img');
+        image.src=URL.createObjectURL(file);
+        image.alt=file.name;
+        image.addEventListener('load',()=>URL.revokeObjectURL(image.src),{once:true});
+        item.append(image);
+      }else{
+        const icon=document.createElement('span');
+        icon.className='attachment-preview-file';
+        icon.textContent=file.name;
+        item.append(icon);
+      }
+      const remove=document.createElement('button');
+      remove.type='button';
+      remove.className='attachment-remove';
+      remove.setAttribute('aria-label',`Remove ${file.name}`);
+      remove.textContent='×';
+      remove.addEventListener('click',()=>{
+        selectedFiles.splice(index,1);
+        syncFiles();
+        renderAttachments();
+      });
+      item.append(remove);
+      preview.append(item);
+    });
+  };
+  composer.addEventListener('input',()=>{
+    resize();
+    detectMention();
+  });
+  composer.addEventListener('keydown',e=>{
+    if(e.key==='Enter'&&!e.shiftKey){
+      e.preventDefault();
+      composer.form.requestSubmit();
+    }else if(e.key==='Escape'){
+      closeMentions();
+    }
+  });
+  composer.addEventListener('dragover',e=>e.preventDefault());
+  mentionInput.addEventListener('input',()=>showMentions(mentionInput.value));
+  mentionInput.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){
+      closeMentions();
+      composer.focus();
+    }
+  });
+  composer.addEventListener('drop',e=>{
+    e.preventDefault();
+    selectedFiles=[...e.dataTransfer.files];
+    syncFiles();
+    renderAttachments();
+  });
+  root.addEventListener('click',e=>{
+    const name=e.target.closest('.username')?.dataset.name;
+    if(!name)return;
+    const start=composer.selectionStart,end=composer.selectionEnd;
+    composer.setRangeText('@'+name+' ',start,end,'end');
+    composer.focus();
+  });
+  fileInput.addEventListener('change',()=>{
+    selectedFiles=[...fileInput.files];
+    renderAttachments();
+  });
 }
-composer.addEventListener('input',resize);
-composer.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();composer.form.requestSubmit();}});
-composer.addEventListener('dragover',e=>e.preventDefault());
-composer.addEventListener('drop',e=>{
-  e.preventDefault();
-  fileInput.files=e.dataTransfer.files;
-  fileInput.dispatchEvent(new Event('change',{bubbles:true}));
-});
-document.addEventListener('click',e=>{
-  const name=e.target.closest('.username')?.dataset.name;
-  if(!name)return;
-  const start=composer.selectionStart,end=composer.selectionEnd;
-  const mention='@'+name+' ';
-  composer.setRangeText(mention,start,end,'end');
-  composer.focus();
-});
-document.addEventListener('change',e=>{
-  const input=e.target.closest('.composer input[type=file]');
-  if(!input)return;
-  const preview=document.querySelector('.attachment-preview');
-  preview.replaceChildren();
-  for(const file of input.files){
-    if(!file.type.startsWith('image/'))continue;
-    const image=document.createElement('img');
-    image.src=URL.createObjectURL(file);image.alt=file.name;
-    preview.append(image);
+
+function decorateMentions(root){
+  const catalogElement=root?.querySelector?.('#user-catalog')||document.getElementById('user-catalog');
+  if(!catalogElement)return;
+  const users=JSON.parse(catalogElement.textContent||'[]').sort((a,b)=>b.name.length-a.name.length);
+  if(!users.length)return;
+  const names=users.map(user=>user.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  const matcher=new RegExp(`@(${names.join('|')})(?=$|[^\\p{L}\\p{N}_])`,'giu');
+  const renderCard=(container,user)=>{
+    const card=document.createElement('span');
+    card.className='mention-user-card';
+    if(user.picture){
+      const image=document.createElement('img');
+      image.src=user.picture;
+      image.alt='';
+      card.append(image);
+    }else{
+      const fallback=document.createElement('span');
+      fallback.className='mention-avatar-fallback';
+      fallback.textContent=user.name.charAt(0);
+      card.append(fallback);
+    }
+    const name=document.createElement('strong');
+    name.textContent=user.name;
+    card.append(name);
+    container.append(card);
+  };
+  root.querySelectorAll?.('.body .tagged-mention').forEach(element=>{
+    if(element.dataset.user)return;
+    const user=users.find(candidate=>candidate.name.toLocaleLowerCase()===element.textContent.slice(1).toLocaleLowerCase());
+    if(!user)return;
+    element.classList.add('mention-tag');
+    element.dataset.user=user.name;
+    element.tabIndex=0;
+    renderCard(element,user);
+  });
+  const nodes=[];
+  for(const body of root.querySelectorAll?.('.body')||[]){
+    const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+    while(walker.nextNode()){
+      const node=walker.currentNode;
+      if(node.nodeValue?.includes('@')&&!node.parentElement?.closest('.mention-tag,code,pre'))nodes.push(node);
+    }
   }
-});
+  for(const node of nodes){
+    const value=node.nodeValue;
+    const fragment=document.createDocumentFragment();
+    let cursor=0;
+    for(const match of value.matchAll(matcher)){
+      fragment.append(value.slice(cursor,match.index));
+      const user=users.find(candidate=>candidate.name.toLocaleLowerCase()===match[1].toLocaleLowerCase());
+      const mention=document.createElement('span');
+      mention.className='mention-tag';
+      mention.dataset.user=user.name;
+      mention.tabIndex=0;
+      mention.textContent=match[0];
+      renderCard(mention,user);
+      fragment.append(mention);
+      cursor=match.index+match[0].length;
+    }
+    fragment.append(value.slice(cursor));
+    node.replaceWith(fragment);
+  }
+}

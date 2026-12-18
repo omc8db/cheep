@@ -34,6 +34,29 @@ fn safe_name(name: &str) -> String {
     }
 }
 
+fn available_name(directory: &Path, desired: &str) -> String {
+    if !directory.join(desired).exists() {
+        return desired.to_owned();
+    }
+    let path = Path::new(desired);
+    let stem = path
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("upload");
+    let extension = path
+        .extension()
+        .and_then(|name| name.to_str())
+        .map(|name| format!(".{name}"))
+        .unwrap_or_default();
+    for collision in 2.. {
+        let candidate = format!("{stem}-{collision}{extension}");
+        if !directory.join(&candidate).exists() {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
 pub fn save_profile_picture(
     uploads_dir: &Path,
     user_id: i64,
@@ -71,11 +94,7 @@ pub fn save_uploads(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("upload");
-        let stored_name = format!(
-            "{:032x}-{}",
-            rand::random::<u128>(),
-            safe_name(original_name)
-        );
+        let stored_name = available_name(&directory, &safe_name(original_name));
         fs::write(directory.join(&stored_name), &upload.bytes)
             .map_err(|_| "could not save upload".to_owned())?;
         let preview_filename = if upload.content_type.starts_with("image/") {
@@ -84,7 +103,11 @@ pub fn save_uploads(
                 .map_err(|_| "invalid image".to_owned())?
                 .decode()
                 .map_err(|_| "invalid image".to_owned())?;
-            let preview_name = format!("{:032x}-preview.jpg", rand::random::<u128>());
+            let preview_stem = Path::new(&stored_name)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("image");
+            let preview_name = available_name(&directory, &format!("{preview_stem}-preview.jpg"));
             image
                 .thumbnail(1200, 1200)
                 .to_rgb8()
@@ -183,4 +206,31 @@ pub async fn serve(
         HeaderValue::from_static("nosniff"),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_names_are_human_readable_and_collision_safe() {
+        let directory =
+            std::env::temp_dir().join(format!("cheep-uploads-{}", rand::random::<u128>()));
+        let uploads = [
+            IncomingUpload {
+                bytes: b"first".to_vec(),
+                original_name: "notes.txt".into(),
+                content_type: "text/plain".into(),
+            },
+            IncomingUpload {
+                bytes: b"second".to_vec(),
+                original_name: "notes.txt".into(),
+                content_type: "text/plain".into(),
+            },
+        ];
+        let saved = save_uploads(&directory, 42, &uploads).unwrap();
+        assert_eq!(saved[0].filename, "notes.txt");
+        assert_eq!(saved[1].filename, "notes-2.txt");
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

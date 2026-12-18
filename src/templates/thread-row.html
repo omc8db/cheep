@@ -1,9 +1,9 @@
 <div class="thread-row {} {} {}" data-depth="{depth}" data-thread-id="{id}"
-style="padding-left:{depth}rem">
-<a href="/threads/{id}">{tagged}{name}</a><span class="thread-actions">
-<button class="thread-fold" type="button" data-folded="false" title="Fold subtree">▾</button>
+style="--thread-depth:{depth}">
+{fold}
+<a href="/threads/{id}" hx-get="/threads/{id}" hx-target="#layout" hx-swap="outerHTML" hx-push-url="true">{tagged}<span class="thread-name">{name}</span>{unread}</a><span class="thread-actions">
 <form action="/threads/{id}/mute" method="post"><button title="{mute_title}">{mute_icon}</button></form>
-<form action="/threads/{id}/archive" method="post"><button title="Archive thread">▾</button></form>
+<form action="/threads/{id}/archive" method="post"><button title="Archive thread" aria-label="Archive thread">▣</button></form>
 <details><summary title="Create child thread">+</summary>
 <form action="/threads" method="post"><input name="name" required maxlength="100" placeholder="Thread name">
 <input type="hidden" name="parent" value="{id}"><button>Create thread</button></form></details></span></div>

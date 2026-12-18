@@ -23,14 +23,16 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 [x] Unread message indicators and Mentions
 [ ] User tag groups
 [ ] Aarch64 cross-compilation
+[ ] Benchmarking
 [ ] Push Notifications
 [ ] Progressive Web App
 [ ] OIDC Sign-in
 
 ## Build
 
-Requires Rust with Cargo. The UI stylesheet is precompiled with Tailwind CSS
-and embedded in the Rust binary, so Tailwind is not needed to run Cheep.
+Requires Rust with Cargo. The UI stylesheet is precompiled with Tailwind CSS,
+embedded in the Rust binary, and served from `/style.css` as a cacheable asset,
+so Tailwind is not needed to run Cheep.
 
 ```sh
 cargo build --release
@@ -85,9 +87,9 @@ cargo test
 
 ## Is this vibecoded?
 
-Yes! Extremely cheaply! My budget was two whole dollars.
+Mostly! Extremely cheaply! My budget was ten whole dollars.
 
-If you go in with two dollars and no supervision your results
+If you go in with ten dollars and no supervision your results
 may vary.
 
 ## Should I use this?

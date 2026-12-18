@@ -81,15 +81,11 @@
   }
 
   .app-header {
-    @apply grid min-h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-4;
+    @apply grid min-h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4;
   }
 
   .brand {
     @apply flex items-center gap-2 text-slate-950 hover:text-slate-950;
-  }
-
-  .brand-mark {
-    @apply grid size-9 place-items-center rounded-xl bg-brand-600 text-xl text-white shadow-sm;
   }
 
   .brand h1 {
@@ -97,15 +93,19 @@
   }
 
   .header-actions {
-    @apply flex items-center justify-end gap-2;
+    @apply flex items-center justify-end gap-2 justify-self-end;
+  }
+
+  .header-search {
+    @apply flex w-full max-w-2xl items-center gap-2 justify-self-center;
   }
 
   .header-link {
-    @apply rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-white hover:text-slate-950;
+    @apply shrink-0 rounded-lg px-3 py-2 text-sm font-medium text-slate-600 hover:bg-white hover:text-slate-950;
   }
 
   .quick-search-wrap {
-    @apply relative mx-auto w-full max-w-md;
+    @apply relative w-full max-w-md;
   }
 
   .quick-search {
@@ -159,7 +159,7 @@
   }
 
   .layout {
-    @apply grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-3;
+    @apply grid min-h-0 flex-1 grid-cols-[19rem_minmax(0,1fr)] gap-3;
   }
 
   .sidebar,
@@ -170,6 +170,26 @@
 
   .sidebar {
     @apply flex min-h-0 flex-col overflow-hidden p-3;
+  }
+
+  .sidebar-header {
+    @apply flex items-center justify-between;
+  }
+
+  .sidebar-header-actions {
+    @apply flex items-center gap-1;
+  }
+
+  .new-thread {
+    @apply relative;
+  }
+
+  .new-thread > summary {
+    @apply grid size-8 cursor-pointer list-none place-items-center rounded-lg text-xl font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-950;
+  }
+
+  .new-thread form {
+    @apply absolute left-0 top-9 z-50 w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-xl;
   }
 
   .section-heading {
@@ -198,15 +218,24 @@
 
   .thread-row {
     @apply relative flex min-h-9 items-center rounded-lg pr-1 transition-colors hover:bg-slate-50;
+    padding-left: calc(var(--thread-depth) * 0.75rem);
   }
 
   .thread-row > a {
-    @apply flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-2 py-2 text-sm font-medium text-slate-700;
+    @apply flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg py-2 pl-2 pr-2 text-sm font-medium text-slate-700;
   }
 
   .thread-row > a::before {
     content: "#";
     @apply shrink-0 text-slate-400;
+  }
+
+  .thread-name {
+    @apply truncate;
+  }
+
+  .unread-badge {
+    @apply ml-auto inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-brand-600 px-1.5 py-0.5 text-[0.6875rem] font-bold leading-4 text-white;
   }
 
   .thread-row.current {
@@ -226,7 +255,7 @@
   }
 
   .thread-actions {
-    @apply absolute right-1 flex items-center gap-0.5 rounded-md bg-white/95 p-0.5 opacity-0 shadow-sm ring-1 ring-slate-200 transition-opacity;
+    @apply flex shrink-0 items-center gap-0.5 rounded-md bg-white/95 p-0.5 opacity-0 shadow-sm ring-1 ring-slate-200 transition-opacity;
   }
 
   .thread-row:hover .thread-actions,
@@ -237,6 +266,15 @@
 
   .thread-actions form {
     @apply block;
+  }
+
+  .thread-fold,
+  .thread-fold-spacer {
+    @apply grid size-7 shrink-0 place-items-center rounded-md;
+  }
+
+  .thread-fold {
+    @apply min-h-0 border-0 bg-transparent p-0 text-slate-500 shadow-none hover:bg-slate-100 hover:text-slate-950;
   }
 
   .thread-actions button,
@@ -256,8 +294,27 @@
     @apply mr-0.5 size-1.5 shrink-0 rounded-full bg-rose-500;
   }
 
-  .tagged-mention {
-    @apply rounded bg-rose-50 px-1 font-semibold text-rose-700;
+  .tagged-mention,
+  .mention-tag {
+    @apply relative rounded bg-rose-50 px-1 font-semibold text-rose-700;
+  }
+
+  .mention-user-card {
+    @apply absolute bottom-[calc(100%+0.5rem)] left-1/2 z-50 hidden -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white p-2 text-xs font-medium text-slate-700 shadow-xl;
+  }
+
+  .mention-user-card img,
+  .mention-avatar-fallback {
+    @apply grid size-8 shrink-0 place-items-center rounded-full object-cover;
+  }
+
+  .mention-avatar-fallback {
+    @apply bg-brand-100 font-bold text-brand-700;
+  }
+
+  .mention-tag:hover .mention-user-card,
+  .mention-tag:focus .mention-user-card {
+    @apply flex;
   }
 
   .chat {
@@ -265,11 +322,16 @@
   }
 
   .chat-header {
-    @apply flex min-h-14 shrink-0 items-center border-b border-slate-100 px-5;
+    @apply flex min-h-14 shrink-0 items-center gap-3 border-b border-slate-100 px-5;
   }
 
   .chat-header h2 {
     @apply truncate text-base;
+  }
+
+  .mobile-thread-back,
+  .mobile-thread-close {
+    @apply hidden;
   }
 
   #messages {
@@ -444,19 +506,23 @@
   }
 
   .reaction-popup {
-    @apply fixed z-[100] w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+    @apply fixed z-[100] max-h-[70dvh] w-72 overflow-hidden rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+  }
+
+  .reaction-popup:popover-open {
+    @apply flex flex-col;
   }
 
   .reaction-popup input {
-    @apply mb-2;
+    @apply mt-2 shrink-0;
   }
 
   .reaction-options {
-    @apply grid max-h-64 gap-1 overflow-y-auto;
+    @apply grid min-h-0 gap-1 overflow-y-auto;
   }
 
   .reaction-choice {
-    @apply flex min-h-9 w-full items-center justify-start gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-slate-700 shadow-none hover:bg-slate-100;
+    @apply flex min-h-9 w-full items-center justify-start gap-2 overflow-hidden whitespace-nowrap rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-slate-700 shadow-none hover:bg-slate-100;
   }
 
   .reaction-choice img,
@@ -472,32 +538,85 @@
     @apply mb-1 size-10 rounded-full bg-slate-100 object-cover;
   }
 
+  .composer-input {
+    @apply min-w-0 overflow-hidden rounded-xl border border-slate-300 bg-white shadow-sm focus-within:border-brand-500 focus-within:ring-2 focus-within:ring-brand-100;
+  }
+
   .composer textarea {
-    @apply col-start-2 min-h-11 max-h-40 resize-none pr-28 leading-6;
+    @apply min-h-11 max-h-40 w-full resize-none border-0 bg-transparent px-3 py-2 leading-6 shadow-none ring-0 focus:border-0 focus:ring-0;
   }
 
-  .composer .overlay {
-    @apply absolute bottom-[1.05rem] right-5 flex items-center gap-1;
+  .composer-controls {
+    @apply flex items-center justify-between border-t border-slate-100 px-2 py-1.5;
   }
 
-  .composer .overlay label {
-    @apply grid size-8 cursor-pointer place-items-center rounded-lg text-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900;
+  .composer-controls label {
+    @apply flex min-h-8 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900;
   }
 
-  .composer .overlay button {
+  .composer-controls button {
     @apply min-h-8 border-brand-600 bg-brand-600 px-3 py-1 text-xs text-white shadow-none hover:border-brand-700 hover:bg-brand-700;
   }
 
-  .composer .overlay input {
+  .composer-controls input {
     @apply hidden;
   }
 
   .attachment-preview {
-    @apply col-start-2 flex gap-2 empty:hidden;
+    @apply flex max-w-full flex-wrap gap-2 px-3 pb-2 empty:hidden;
   }
 
-  .attachment-preview img {
+  .attachment-preview-item {
+    @apply relative;
+  }
+
+  .attachment-preview-item > img {
     @apply size-14 rounded-lg border border-slate-200 object-cover;
+  }
+
+  .attachment-preview-file {
+    @apply flex h-14 max-w-48 items-center truncate rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-700;
+  }
+
+  .attachment-remove {
+    @apply absolute -right-1.5 -top-1.5 grid size-5 min-h-0 rounded-full border border-slate-300 bg-white p-0 text-sm leading-none text-slate-600 shadow-sm hover:bg-slate-100;
+  }
+
+  .mention-popup {
+    @apply fixed z-[110] w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+  }
+
+  .mention-popup:popover-open {
+    @apply flex flex-col;
+  }
+
+  .mention-popup input {
+    @apply mt-2 shrink-0;
+  }
+
+  .mention-options {
+    @apply grid max-h-64 gap-1 overflow-y-auto;
+  }
+
+  .mention-choice {
+    @apply flex min-h-10 w-full items-center justify-start gap-2 rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-left text-sm font-normal text-slate-700 shadow-none hover:bg-slate-100;
+  }
+
+  .mention-choice img,
+  .mention-choice .mention-avatar-fallback {
+    @apply size-8;
+  }
+
+  .toast-region {
+    @apply pointer-events-none fixed inset-x-0 bottom-5 z-[200] flex justify-center;
+  }
+
+  .toast {
+    @apply translate-y-2 rounded-full bg-slate-950 px-4 py-2 text-sm font-medium text-white opacity-0 shadow-lg transition-all;
+  }
+
+  .toast.visible {
+    @apply translate-y-0 opacity-100;
   }
 
   .panel {
@@ -714,7 +833,7 @@
 }
 
 @keyframes slide-in-bottom {
-  from { opacity: 0; transform: translateY(1.5rem); }
+  from { opacity: 0; transform: translateY(0.75rem); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -732,25 +851,43 @@
   animation: fade-in 0.18s ease-out;
 }
 
-::view-transition-new(message-new) {
-  animation: slide-in-bottom 0.22s ease-out;
+.message-new {
+  animation: slide-in-bottom 0.15s ease-out;
+}
+
+@keyframes mobile-thread-list-in {
+  from { opacity: 0.75; transform: translateX(100%); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes mobile-thread-in {
+  from { opacity: 0.75; transform: translateX(-100%); }
+  to { opacity: 1; transform: translateX(0); }
 }
 
 @media (max-width: 47.99rem) {
   body {
-    @apply h-auto min-h-dvh overflow-auto;
+    @apply h-dvh overflow-hidden;
   }
 
   .app-shell {
-    @apply min-h-dvh h-auto overflow-visible px-3 py-3;
+    @apply h-dvh min-h-0 overflow-hidden px-3 py-2;
   }
 
   .app-header {
     @apply grid-cols-[1fr_auto] gap-2;
   }
 
-  .quick-search-wrap {
+  .header-search {
     @apply col-span-full col-start-1 row-start-2 max-w-none;
+  }
+
+  .header-search .header-link {
+    @apply hidden;
+  }
+
+  .quick-search-wrap {
+    @apply max-w-none;
   }
 
   .header-link {
@@ -762,31 +899,49 @@
   }
 
   .layout {
-    @apply grid-cols-1 grid-rows-[auto_minmax(30rem,1fr)];
+    @apply relative grid-cols-1 overflow-hidden;
   }
 
   .sidebar {
-    @apply max-h-56;
+    @apply absolute inset-0 z-20 invisible translate-x-full opacity-0 transition-[visibility,opacity];
   }
 
-  .thread-scroll {
-    @apply max-h-28;
-  }
-
-  .sidebar-bottom {
-    @apply flex items-center justify-between gap-2;
-  }
-
-  .sidebar-bottom > form button {
-    @apply m-0;
+  .mobile-show-threads .sidebar {
+    @apply visible translate-x-0 opacity-100;
+    animation: mobile-thread-list-in 0.18s ease-out;
   }
 
   .chat {
-    @apply min-h-[32rem];
+    @apply absolute inset-0 min-h-0;
+  }
+
+  .mobile-show-threads .chat {
+    @apply invisible opacity-0;
+  }
+
+  .mobile-entering-thread .chat {
+    animation: mobile-thread-in 0.18s ease-out;
+  }
+
+  .mobile-thread-back,
+  .mobile-thread-close {
+    @apply inline-flex min-h-8 shrink-0 px-2 py-1 text-xs;
+  }
+
+  .thread-scroll {
+    @apply max-h-none;
+  }
+
+  .sidebar-bottom {
+    @apply block;
+  }
+
+  .sidebar-bottom > form button {
+    @apply mt-2;
   }
 
   #messages {
-    @apply max-h-[62dvh] min-h-80;
+    @apply max-h-none min-h-0;
   }
 
   .thread-actions {

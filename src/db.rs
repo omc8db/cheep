@@ -19,6 +19,7 @@ pub struct Thread {
     pub name: String,
     pub parent_id: Option<i64>,
     pub unread: bool,
+    pub unread_count: i64,
     pub muted: bool,
     pub tagged: bool,
     pub archived: bool,
@@ -519,6 +520,13 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
                         WHERE last_seen.user_id = ?1
                           AND last_seen.thread_id = threads.id
                     ), 0),
+                (SELECT COUNT(*) FROM messages
+                 WHERE messages.thread_id = threads.id
+                   AND messages.id > COALESCE((
+                        SELECT message_id FROM last_seen
+                        WHERE last_seen.user_id = ?1
+                          AND last_seen.thread_id = threads.id
+                   ), 0)),
                 COALESCE((
                     SELECT tagged FROM last_seen
                     WHERE last_seen.user_id = ?1
@@ -536,9 +544,10 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
             parent_id: row.get(2)?,
             muted: row.get(3)?,
             unread: row.get(4)?,
-            tagged: row.get(5)?,
-            archived: row.get(6)?,
-            last_message_id: row.get(7)?,
+            unread_count: row.get(5)?,
+            tagged: row.get(6)?,
+            archived: row.get(7)?,
+            last_message_id: row.get(8)?,
         })
     })?;
     let threads = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -557,7 +566,7 @@ pub fn load_archived_threads(
                     SELECT 1 FROM mutes
                     WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
                 ),
-                0, 0, threads.archived,
+                0, 0, 0, threads.archived,
                 COALESCE(threads.last_message_id, 0)
          FROM threads
          WHERE threads.archived = 1
@@ -571,9 +580,10 @@ pub fn load_archived_threads(
             parent_id: row.get(2)?,
             muted: row.get(3)?,
             unread: row.get(4)?,
-            tagged: row.get(5)?,
-            archived: row.get(6)?,
-            last_message_id: row.get(7)?,
+            unread_count: row.get(5)?,
+            tagged: row.get(6)?,
+            archived: row.get(7)?,
+            last_message_id: row.get(8)?,
         })
     })?;
     rows.collect()
@@ -613,7 +623,7 @@ fn order_threads(threads: Vec<Thread>) -> Vec<Thread> {
 
 pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<Thread>> {
     db.query_row(
-        "SELECT id, name, parent_id, 0, 0, 0, archived, COALESCE(last_message_id, 0)
+        "SELECT id, name, parent_id, 0, 0, 0, 0, archived, COALESCE(last_message_id, 0)
          FROM threads WHERE id = ?1",
         [thread_id],
         |row| {
@@ -622,10 +632,11 @@ pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<T
                 name: row.get(1)?,
                 parent_id: row.get(2)?,
                 unread: row.get(3)?,
-                muted: row.get(4)?,
-                tagged: row.get(5)?,
-                archived: row.get(6)?,
-                last_message_id: row.get(7)?,
+                unread_count: row.get(4)?,
+                muted: row.get(5)?,
+                tagged: row.get(6)?,
+                archived: row.get(7)?,
+                last_message_id: row.get(8)?,
             })
         },
     )
@@ -686,8 +697,9 @@ pub fn load_messages(
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.thread_id = ?1
-           AND (?2 IS NULL OR messages.id <= ?2)
-         ORDER BY messages.id DESC
+         ORDER BY
+           CASE WHEN ?2 IS NULL THEN messages.id END DESC,
+           CASE WHEN ?2 IS NOT NULL THEN ABS(messages.id - ?2) END ASC
          LIMIT ?3",
     )?;
     let rows = statement.query_map(params![thread_id, before, limit, user_id], |row| {
@@ -705,7 +717,7 @@ pub fn load_messages(
         })
     })?;
     let mut messages = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    messages.reverse();
+    messages.sort_by_key(|message| message.id);
     Ok(messages)
 }
 
@@ -1004,7 +1016,14 @@ pub fn toggle_archive(db: &Connection, thread_id: i64) -> rusqlite::Result<bool>
         |row| row.get::<_, bool>(0),
     )?;
     db.execute(
-        "UPDATE threads SET archived = ?1 WHERE id = ?2",
+        "WITH RECURSIVE descendants(id) AS (
+             SELECT id FROM threads WHERE id = ?2
+             UNION ALL
+             SELECT threads.id FROM threads
+             JOIN descendants ON threads.parent_id = descendants.id
+         )
+         UPDATE threads SET archived = ?1
+         WHERE id IN (SELECT id FROM descendants)",
         params![!archived, thread_id],
     )?;
     Ok(!archived)
@@ -1248,10 +1267,16 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
     ];
     for (index, name) in thread_names.into_iter().enumerate() {
         let id = index as i64 + 2;
+        let parent_id = match index {
+            0 | 4 | 8 => None,
+            1..=3 => Some(2),
+            5..=7 => Some(6),
+            _ => Some(10),
+        };
         db.execute(
             "INSERT OR IGNORE INTO threads (id, name, parent_id)
-             VALUES (?1, ?2, 1)",
-            params![id, name],
+             VALUES (?1, ?2, ?3)",
+            params![id, name, parent_id],
         )?;
     }
 
@@ -1323,4 +1348,46 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archiving_a_thread_archives_descendants_and_unread_counts_messages() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-thread-state-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let child = create_thread(&db, "Child", Some(1)).unwrap();
+        let grandchild = create_thread(&db, "Grandchild", Some(child)).unwrap();
+        let first = insert_message(&db, child, user.id, "one").unwrap();
+        insert_message(&db, child, user.id, "two").unwrap();
+        mark_seen(&db, user.id, child, first).unwrap();
+
+        let threads = load_threads(&db, user.id).unwrap();
+        let child_state = threads.iter().find(|thread| thread.id == child).unwrap();
+        assert!(child_state.unread);
+        assert_eq!(child_state.unread_count, 1);
+
+        assert!(toggle_archive(&db, 1).unwrap());
+        let threads = load_threads(&db, user.id).unwrap();
+        assert!(
+            threads
+                .iter()
+                .find(|thread| thread.id == grandchild)
+                .unwrap()
+                .archived
+        );
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
 }

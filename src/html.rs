@@ -1,10 +1,14 @@
 use ammonia::Builder;
-use pulldown_cmark::{Options, Parser, html};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use regex::{Regex, RegexBuilder};
+use std::sync::OnceLock;
+use syntect::{
+    highlighting::ThemeSet,
+    html::{ClassStyle, ClassedHTMLGenerator, css_for_theme_with_class_style},
+    parsing::SyntaxSet,
+};
 
 use crate::db::{Emoji, Message, SearchResult, Thread, User};
-
-const CSS: &str = include_str!("templates/style.css");
 
 pub fn escape_html(value: &str) -> String {
     value
@@ -33,7 +37,7 @@ fn shell(title: &str, body: String) -> String {
         include_str!("templates/shell.html"),
         escape_html(title),
         body = body,
-        CSS = CSS,
+        CSS_URL = format!("/style.css?v={}", env!("CHEEP_CSS_VERSION")),
         scripts = scripts
     )
 }
@@ -114,12 +118,30 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
         } else {
             ""
         };
+        let unread = if thread.unread && !thread.muted && thread.unread_count > 0 {
+            format!(
+                r#"<span class="unread-badge" aria-label="{} unread messages">{}</span>"#,
+                thread.unread_count, thread.unread_count
+            )
+        } else {
+            String::new()
+        };
+        let has_children = threads
+            .iter()
+            .any(|candidate| candidate.parent_id == Some(thread.id));
+        let fold = if has_children {
+            r#"<button class="thread-fold" type="button" data-folded="false" title="Fold subtree" aria-label="Fold subtree">▾</button>"#
+        } else {
+            r#"<span class="thread-fold-spacer" aria-hidden="true"></span>"#
+        };
         active.push_str(&format!(
             include_str!("templates/thread-row.html"),
             if thread.id == current { "current" } else { "" },
             if thread.unread { "unread" } else { "" },
             if thread.muted { "muted" } else { "" },
             depth = depth,
+            fold = fold,
+            unread = unread,
             id = thread.id,
             name = escape_html(&thread.name),
             mute_title = if thread.muted {
@@ -189,9 +211,42 @@ fn markdown_to_html(
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_SMART_PUNCTUATION;
+    let parser = Parser::new_ext(&markdown, options);
+    let mut events = Vec::new();
+    let mut code_block = None::<(String, String)>;
+    for event in parser {
+        match event {
+            Event::Start(Tag::CodeBlock(kind)) => {
+                let language = match kind {
+                    CodeBlockKind::Fenced(info) => info
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default()
+                        .to_owned(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                code_block = Some((language, String::new()));
+            }
+            Event::Text(text) if code_block.is_some() => {
+                code_block.as_mut().unwrap().1.push_str(&text);
+            }
+            Event::End(TagEnd::CodeBlock) if code_block.is_some() => {
+                let (language, code) = code_block.take().unwrap();
+                let highlighted = highlight_code(&language, &code);
+                events.push(Event::Html(highlighted.into()));
+            }
+            event if code_block.is_none() => events.push(event),
+            _ => {}
+        }
+    }
     let mut rendered = String::new();
-    html::push_html(&mut rendered, Parser::new_ext(&markdown, options));
-    let mut rendered = Builder::default().clean(&rendered).to_string();
+    html::push_html(&mut rendered, events.into_iter());
+    let mut sanitizer = Builder::default();
+    sanitizer
+        .add_tag_attributes("pre", &["class"])
+        .add_tag_attributes("code", &["class"])
+        .add_tag_attributes("span", &["class"]);
+    let mut rendered = sanitizer.clean(&rendered).to_string();
     if let Some(name) = tag_name
         && let Ok(regex) = RegexBuilder::new(&format!(r"(?i)@{}", regex::escape(name))).build()
     {
@@ -205,10 +260,44 @@ fn markdown_to_html(
             )
             .to_string();
     }
+
     highlight
         .and_then(|(query, mode)| highlight_regex(query, mode))
         .map(|regex| highlight_html(&rendered, &regex))
         .unwrap_or(rendered)
+}
+
+fn syntax_data() -> &'static (SyntaxSet, syntect::highlighting::Theme) {
+    static DATA: OnceLock<(SyntaxSet, syntect::highlighting::Theme)> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let themes = ThemeSet::load_defaults();
+        (
+            SyntaxSet::load_defaults_newlines(),
+            themes.themes["InspiredGitHub"].clone(),
+        )
+    })
+}
+
+fn highlight_code(language: &str, code: &str) -> String {
+    let (syntax_set, _) = syntax_data();
+    let syntax = syntax_set
+        .find_syntax_by_token(language)
+        .unwrap_or_else(|| syntax_set.find_syntax_plain_text());
+    let mut generator =
+        ClassedHTMLGenerator::new_with_class_style(syntax, syntax_set, ClassStyle::Spaced);
+    for line in code.lines().map(|line| format!("{line}\n")) {
+        let _ = generator.parse_html_for_line_which_includes_newline(&line);
+    }
+    format!(
+        r#"<pre class="code-highlight"><code class="language-{}">{}</code></pre>"#,
+        escape_html(language),
+        generator.finalize()
+    )
+}
+
+pub fn syntect_css() -> String {
+    let (_, theme) = syntax_data();
+    css_for_theme_with_class_style(theme, ClassStyle::Spaced).unwrap_or_default()
 }
 
 fn highlight_regex(query: &str, mode: &str) -> Option<Regex> {
@@ -371,16 +460,12 @@ fn message_html_inner(
         include_str!("templates/message.html"),
         target_class = if target { "target" } else { "" },
         id = message.id,
-        transition_name = if new_message {
-            "message-new".into()
-        } else {
-            format!("message-{}", message.id)
-        },
+        new_class = if new_message { "message-new" } else { "" },
+        transition_name = format!("message-{}", message.id),
         edit = edit,
         delete = delete,
         copy = format_args!(
-            r#"<button type="button" title="Copy message link" aria-label="Copy message link"
-onclick="navigator.clipboard.writeText(location.origin+location.pathname+'?message={id}')">#</button>"#,
+            r#"<button class="copy-link" type="button" title="Copy message link" aria-label="Copy message link" data-message-id="{id}">#</button>"#,
             id = message.id
         ),
         react = reaction_picker(message),
@@ -414,8 +499,52 @@ pub fn render_chat(
     target: Option<i64>,
     emojis: &[Emoji],
     custom_emojis: &[Emoji],
+    users: &[User],
+) -> String {
+    let layout = render_chat_layout(
+        user,
+        thread,
+        threads,
+        messages,
+        target,
+        emojis,
+        custom_emojis,
+        users,
+    );
+    shell(
+        &thread.name,
+        format!(
+            include_str!("templates/chat.html"),
+            header = header(user),
+            layout = layout
+        ),
+    )
+}
+
+pub fn render_chat_layout(
+    user: &User,
+    thread: &Thread,
+    threads: &[Thread],
+    messages: &[Message],
+    target: Option<i64>,
+    emojis: &[Emoji],
+    custom_emojis: &[Emoji],
+    users: &[User],
 ) -> String {
     let emoji_catalog = serde_json::to_string(emojis).unwrap_or_else(|_| "[]".into());
+    let user_catalog = serde_json::to_string(
+        &users
+            .iter()
+            .filter(|candidate| candidate.role != "unverified")
+            .map(|candidate| {
+                serde_json::json!({
+                    "name": candidate.name,
+                    "picture": candidate.picture.as_deref().map(picture_url)
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".into());
     let composer_picture = user
         .picture
         .as_deref()
@@ -436,28 +565,22 @@ pub fn render_chat(
         .map(|m| message_html(m, user, custom_emojis, target == Some(m.id)))
         .collect::<String>();
     let oldest = messages.first().map(|m| m.id);
-    let target_script = target.map(|id| format!(
-        r#"<script>requestAnimationFrame(()=>document.getElementById('message-{id}')?.scrollIntoView());</script>"#
-    )).unwrap_or_else(|| r#"<script>requestAnimationFrame(()=>{const m=document.getElementById('messages');m.scrollTop=m.scrollHeight;});</script>"#.into());
     let composer_script = format!(
         include_str!("templates/composer-script.html"),
         composer_js = include_str!("templates/composer.js")
     );
-    shell(
-        &thread.name,
-        format!(
-            include_str!("templates/chat.html"),
-            header = header(user),
-            thread_list = render_thread_list(threads, thread.id),
-            name = escape_html(&thread.name),
-            id = thread.id,
-            messages = message_html,
-            older = older_sentinel(thread.id, oldest),
-            target_script = target_script,
-            composer_script = composer_script,
-            emoji_catalog = emoji_catalog,
-            composer_picture = composer_picture
-        ),
+    format!(
+        include_str!("templates/chat-layout.html"),
+        thread_list = render_thread_list(threads, thread.id),
+        name = escape_html(&thread.name),
+        id = thread.id,
+        target_id = target.map(|id| id.to_string()).unwrap_or_default(),
+        messages = message_html,
+        older = older_sentinel(thread.id, oldest),
+        composer_script = composer_script,
+        emoji_catalog = emoji_catalog,
+        user_catalog = user_catalog,
+        composer_picture = composer_picture
     )
 }
 
@@ -472,7 +595,7 @@ pub fn render_older(
         .map(|m| message_html(m, user, custom_emojis, false))
         .collect::<String>();
     format!(
-        "{html}{}",
+        "{}{html}",
         older_sentinel(thread_id, messages.first().map(|m| m.id))
     )
 }
@@ -709,4 +832,17 @@ pub struct SearchRenderContext<'a> {
     pub to: &'a str,
     pub emojis: &'a [Emoji],
     pub custom_emojis: &'a [Emoji],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::markdown_to_html;
+
+    #[test]
+    fn fenced_code_blocks_are_highlighted() {
+        let rendered = markdown_to_html("```rust\nfn main() {}\n```", &[], None, None);
+        assert!(rendered.contains("code-highlight"));
+        assert!(rendered.contains("language-rust"));
+        assert!(rendered.contains("class=\"source rust\""));
+    }
 }

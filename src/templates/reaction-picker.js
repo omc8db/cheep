@@ -26,14 +26,20 @@ document.addEventListener('toggle',event=>{
   if(event.target.matches('.reaction-picker')&&event.target.open){
     const popup=event.target.querySelector('.reaction-popup');
     renderReactionChoices(popup);
-    const rect=event.target.querySelector('summary').getBoundingClientRect();
-    popup.style.left=Math.max(8,Math.min(rect.left,innerWidth-popup.offsetWidth-8))+'px';
-    popup.style.top=(rect.bottom+4)+'px';
-    popup.style.right='auto';
-    popup.style.inset='auto';
-    popup.style.margin='0';
     popup.showPopover();
-    popup.querySelector('input').focus();
+    const summary=event.target.querySelector('summary');
+    const placePopup=()=>{
+      const anchor=summary.getBoundingClientRect();
+      const bounds=popup.getBoundingClientRect();
+      popup.style.inset='auto';
+      popup.style.margin='0';
+      popup.style.left=Math.max(8,Math.min(anchor.right-bounds.width,innerWidth-bounds.width-8))+'px';
+      popup.style.top=Math.max(8,anchor.top-bounds.height-8)+'px';
+    };
+    requestAnimationFrame(()=>{
+      placePopup();
+      popup.querySelector('input').focus();
+    });
   }
 },true);
 document.addEventListener('input',event=>{
@@ -46,6 +52,7 @@ document.addEventListener('click',async event=>{
   if(reaction && !event.target.closest('.reactor-popup')){
     const id=Number(reaction.dataset.emojiId);
     const body=new URLSearchParams({emoji_id:String(id)});
+    preserveMessageViewport();
     await fetch('/messages/'+reaction.dataset.messageId+'/react',{
       method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
     });
@@ -59,6 +66,7 @@ document.addEventListener('click',async event=>{
   const picker=choice.closest('.reaction-picker');
   const id=Number(choice.dataset.emojiId);
   const body=new URLSearchParams({emoji_id:String(id)});
+  preserveMessageViewport();
   const response=await fetch('/messages/'+picker.dataset.messageId+'/react',{
     method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
   });
