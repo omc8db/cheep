@@ -4,7 +4,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::{Datelike, Duration, NaiveDate, Utc};
-use regex::{Regex, RegexBuilder};
+use regex::RegexBuilder;
 use rusqlite::params;
 use serde::Deserialize;
 
@@ -74,7 +74,7 @@ fn resolve_range(
 
 fn search_regex(
     db: &rusqlite::Connection,
-    regex: &Regex,
+    regex: &str,
     from: &str,
     to: &str,
     users: Option<&[i64]>,
@@ -115,6 +115,7 @@ fn search_regex(
            AND messages.created_at < date(?2, '+1 day')
            AND (?3 = 0 OR messages.user_id IN (SELECT value FROM json_each(?4)))
            AND (?5 = 0 OR messages.thread_id IN (SELECT value FROM json_each(?6)))
+           AND regexp(?7, messages.content)
          ORDER BY messages.id DESC
          LIMIT 100",
     )?;
@@ -133,18 +134,12 @@ fn search_regex(
             users_active,
             users_json,
             threads_active,
-            threads_json
+            threads_json,
+            regex
         ],
         crate::db::search_result_from_row,
     )?;
-    let mut results = Vec::new();
-    for result in rows {
-        let result = result?;
-        if regex.is_match(&result.message.content) {
-            results.push(result);
-        }
-    }
-    Ok(results)
+    rows.collect()
 }
 
 pub async fn search(
@@ -246,8 +241,16 @@ async fn run_search(
     let to = to.to_owned();
     let users = users.map(<[i64]>::to_vec);
     let threads = threads.map(<[i64]>::to_vec);
+    let pattern = regex.as_str().to_owned();
     db_call(state, move |db| {
-        search_regex(db, &regex, &from, &to, users.as_deref(), threads.as_deref())
+        search_regex(
+            db,
+            &pattern,
+            &from,
+            &to,
+            users.as_deref(),
+            threads.as_deref(),
+        )
     })
     .await
 }

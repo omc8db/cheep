@@ -39,7 +39,7 @@ type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
 pub struct AppState {
     db: Arc<Mutex<Connection>>,
     messages: broadcast::Sender<LiveMessage>,
-    thread_updates: broadcast::Sender<()>,
+    thread_updates: broadcast::Sender<ThreadUpdate>,
     upload_dir: PathBuf,
     max_upload_bytes: usize,
     secure_cookies: bool,
@@ -52,6 +52,12 @@ pub struct LiveMessage {
     pub thread_id: i64,
     pub event: String,
     pub data: String,
+}
+
+#[derive(Clone)]
+pub enum ThreadUpdate {
+    Reload,
+    Activity { thread_id: i64, author_id: i64 },
 }
 
 #[derive(Debug)]
@@ -425,6 +431,26 @@ mod tests {
             )
             .unwrap();
         assert!(!has_obsolete_schema);
+        let regex_match: bool = db
+            .query_row("SELECT regexp('bird', 'A Bird message')", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(regex_match);
+        let indexed_tables: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name IN (
+                    'messages_thread_created_at',
+                    'messages_user_created_at',
+                    'threads_parent_id',
+                    'reactions_emoji_message_id'
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(indexed_tables, 4);
 
         drop(db);
         let _ = std::fs::remove_file(&path);

@@ -574,6 +574,7 @@ pub fn render_chat_layout(
         thread_list = render_thread_list(threads, thread.id),
         name = escape_html(&thread.name),
         id = thread.id,
+        user_id = user.id,
         target_id = target.map(|id| id.to_string()).unwrap_or_default(),
         at_latest = if target.is_none() { "true" } else { "false" },
         messages = message_html,

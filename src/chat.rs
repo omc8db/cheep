@@ -65,7 +65,10 @@ pub fn broadcast_system_message(state: &AppState, message_id: i64) {
         event: "system-message".into(),
         data: message_id.to_string(),
     });
-    let _ = state.thread_updates.send(());
+    let _ = state.thread_updates.send(crate::ThreadUpdate::Activity {
+        thread_id: 1,
+        author_id: 1,
+    });
 }
 
 async fn parse_message_multipart(
@@ -218,7 +221,7 @@ pub async fn create_thread(
     }
     let name = name.to_owned();
     let thread_id = db_call(&state, move |db| db::create_thread(db, &name, form.parent)).await?;
-    let _ = state.thread_updates.send(());
+    let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -240,7 +243,7 @@ pub async fn rename_thread(
     if !renamed {
         return Err(AppError::not_found());
     }
-    let _ = state.thread_updates.send(());
+    let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -298,7 +301,10 @@ pub async fn create_message(
         event: "message".into(),
         data: fragment,
     });
-    let _ = state.thread_updates.send(());
+    let _ = state.thread_updates.send(crate::ThreadUpdate::Activity {
+        thread_id,
+        author_id: user.id,
+    });
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -478,7 +484,7 @@ pub async fn toggle_archive(
         return Ok(Redirect::to("/").into_response());
     };
     db_call(&state, move |db| db::toggle_archive(db, thread_id)).await?;
-    let _ = state.thread_updates.send(());
+    let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -490,7 +496,6 @@ pub async fn mark_all_read(
         return Ok(Redirect::to("/").into_response());
     };
     db_call(&state, move |db| db::mark_all_seen(db, user.id)).await?;
-    let _ = state.thread_updates.send(());
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -570,17 +575,29 @@ pub async fn events(
     let thread_receiver = state.thread_updates.subscribe();
     let state_for_thread_stream = state.clone();
     let thread_stream = BroadcastStream::new(thread_receiver)
-        .then(move |_| {
+        .then(move |update| {
             let state = state_for_thread_stream.clone();
             async move {
-                let threads = db_call(&state, move |db| db::load_threads(db, user.id))
-                    .await
-                    .ok()?;
-                Some(Ok::<Event, Infallible>(
-                    Event::default()
-                        .event("thread-list")
-                        .data(html::render_thread_list(&threads, thread_id)),
-                ))
+                match update.ok()? {
+                    crate::ThreadUpdate::Reload => {
+                        let threads = db_call(&state, move |db| db::load_threads(db, user.id))
+                            .await
+                            .ok()?;
+                        Some(Ok::<Event, Infallible>(
+                            Event::default()
+                                .event("thread-list")
+                                .data(html::render_thread_list(&threads, thread_id)),
+                        ))
+                    }
+                    crate::ThreadUpdate::Activity {
+                        thread_id: updated_thread,
+                        author_id,
+                    } => Some(Ok::<Event, Infallible>(
+                        Event::default()
+                            .event("thread-activity")
+                            .data(format!("{updated_thread}:{author_id}")),
+                    )),
+                }
             }
         })
         .filter_map(|event| event);

@@ -1,7 +1,8 @@
 use std::{error::Error, path::Path};
 
 use argon2::{Argon2, PasswordHasher};
-use rusqlite::{Connection, OptionalExtension, params};
+use regex::RegexBuilder;
+use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params};
 
 #[derive(Clone)]
 pub struct User {
@@ -115,6 +116,33 @@ pub fn open_database(
     }
 
     let db = Connection::open(path)?;
+    db.create_scalar_function(
+        "regexp",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let pattern = context.get::<String>(0)?;
+            let text = context.get::<String>(1)?;
+            thread_local! {
+                static LAST_REGEX: std::cell::RefCell<Option<(String, regex::Regex)>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            LAST_REGEX.with(|cached| {
+                if cached
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|(stored, _)| stored != &pattern)
+                {
+                    let regex = RegexBuilder::new(&pattern)
+                        .case_insensitive(true)
+                        .build()
+                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+                    *cached.borrow_mut() = Some((pattern, regex));
+                }
+                Ok(cached.borrow().as_ref().unwrap().1.is_match(&text))
+            })
+        },
+    )?;
     let is_new = !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users')",
         [],
@@ -185,6 +213,8 @@ pub fn open_database(
         );
 
         CREATE INDEX IF NOT EXISTS reactions_message_id ON reactions(message_id);
+        CREATE INDEX IF NOT EXISTS reactions_emoji_message_id
+            ON reactions(emoji_id, message_id);
 
         CREATE TABLE IF NOT EXISTS last_seen (
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -210,7 +240,15 @@ pub fn open_database(
         );
 
         CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
+        CREATE INDEX IF NOT EXISTS messages_thread_created_at
+            ON messages(thread_id, created_at, id);
+        CREATE INDEX IF NOT EXISTS messages_user_created_at
+            ON messages(user_id, created_at, id);
         CREATE INDEX IF NOT EXISTS messages_created_at ON messages(created_at);
+        CREATE INDEX IF NOT EXISTS threads_parent_id ON threads(parent_id);
+        CREATE INDEX IF NOT EXISTS threads_archived_last_message
+            ON threads(archived, last_message_id);
+        CREATE INDEX IF NOT EXISTS users_role_name ON users(role, name);
 
         INSERT OR IGNORE INTO users (id, name, email, password_hash, role)
         VALUES (1, 'System', 'system@localhost', '!', 'system');
@@ -537,6 +575,24 @@ pub fn load_messages(
     before: Option<i64>,
     limit: i64,
 ) -> rusqlite::Result<Vec<Message>> {
+    if let Some(anchor) = before {
+        let earlier =
+            load_messages_before(db, user_id, thread_id, anchor.saturating_add(1), limit)?;
+        let later = load_messages_after(db, user_id, thread_id, anchor, limit)?;
+        let total = limit.max(0) as usize;
+        let half = total / 2;
+        let mut earlier_count = half.min(earlier.len());
+        let mut later_count = half.min(later.len());
+        let remaining = total.saturating_sub(earlier_count + later_count);
+        let extra_earlier = remaining.min(earlier.len().saturating_sub(earlier_count));
+        earlier_count += extra_earlier;
+        later_count += remaining
+            .saturating_sub(extra_earlier)
+            .min(later.len().saturating_sub(later_count));
+        let mut messages = earlier[earlier.len().saturating_sub(earlier_count)..].to_vec();
+        messages.extend(later.into_iter().take(later_count));
+        return Ok(messages);
+    }
     let mut statement = db.prepare(
         "SELECT messages.id, messages.user_id, COALESCE(users.name, 'System'),
                 users.picture,
@@ -576,9 +632,7 @@ pub fn load_messages(
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.thread_id = ?1
-         ORDER BY
-           CASE WHEN ?2 IS NULL THEN messages.id END DESC,
-           CASE WHEN ?2 IS NOT NULL THEN ABS(messages.id - ?2) END ASC
+         ORDER BY messages.id DESC
          LIMIT ?3",
     )?;
     let rows = statement.query_map(params![thread_id, before, limit, user_id], |row| {
@@ -695,7 +749,7 @@ pub fn find_message_on_date(
 ) -> rusqlite::Result<Option<i64>> {
     db.query_row(
         "SELECT id FROM messages
-         WHERE thread_id = ?1 AND date(created_at) >= date(?2)
+         WHERE thread_id = ?1 AND created_at >= date(?2)
          ORDER BY id ASC
          LIMIT 1",
         params![thread_id, date],

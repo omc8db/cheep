@@ -184,6 +184,23 @@ function initializeChat(layout){
 document.addEventListener('htmx:sseOpen',event=>{
   if(event.detail?.source)activeEventSources.add(event.detail.source);
 });
+document.addEventListener('htmx:sseMessage',event=>{
+  if(event.detail?.type!=='thread-activity')return;
+  const [threadId,authorId]=event.detail.data.split(':').map(Number);
+  const layout=currentLayout();
+  if(!layout||authorId===Number(layout.dataset.userId)||threadId===Number(layout.dataset.threadId))return;
+  const row=layout.querySelector(`[data-thread-id="${threadId}"]`);
+  if(!row||row.classList.contains('muted'))return;
+  row.classList.add('unread');
+  let badge=row.querySelector('.unread-badge');
+  if(!badge){
+    badge=document.createElement('span');
+    badge.className='unread-badge';
+    row.querySelector('a').append(badge);
+  }
+  badge.textContent=String(Number(badge.textContent||0)+1);
+  badge.setAttribute('aria-label',`${badge.textContent} unread messages`);
+});
 document.addEventListener('htmx:sseClose',event=>{
   if(event.detail?.source)activeEventSources.delete(event.detail.source);
 });
