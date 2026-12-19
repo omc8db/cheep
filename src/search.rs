@@ -23,6 +23,9 @@ pub struct SearchQuery {
     preset: Option<String>,
     user: Option<String>,
     thread: Option<String>,
+    sort: Option<String>,
+    dir: Option<String>,
+    offset: Option<i64>,
 }
 
 fn parse_ids(value: Option<&str>) -> Result<Option<Vec<i64>>, AppError> {
@@ -79,8 +82,17 @@ fn search_regex(
     to: &str,
     users: Option<&[i64]>,
     threads: Option<&[i64]>,
+    sort: &str,
+    descending: bool,
+    offset: i64,
 ) -> rusqlite::Result<Vec<SearchResult>> {
-    let mut statement = db.prepare(
+    let order = match sort {
+        "thread" => "threads.name COLLATE NOCASE",
+        "author" => "COALESCE(users.name, 'System') COLLATE NOCASE",
+        _ => "messages.id",
+    };
+    let direction = if descending { "DESC" } else { "ASC" };
+    let mut statement = db.prepare(&format!(
         "SELECT messages.id, messages.thread_id, threads.name,
                 messages.user_id, COALESCE(users.name, 'System'),
                 users.picture, messages.created_at, messages.content,
@@ -111,14 +123,15 @@ fn search_regex(
                 ), '[]')
          FROM messages JOIN threads ON threads.id = messages.thread_id
          LEFT JOIN users ON users.id = messages.user_id
-         WHERE messages.created_at >= ?1
+         WHERE messages.deleted_at IS NULL
+           AND messages.created_at >= ?1
            AND messages.created_at < date(?2, '+1 day')
            AND (?3 = 0 OR messages.user_id IN (SELECT value FROM json_each(?4)))
            AND (?5 = 0 OR messages.thread_id IN (SELECT value FROM json_each(?6)))
            AND regexp(?7, messages.content)
-         ORDER BY messages.id DESC
-         LIMIT 100",
-    )?;
+         ORDER BY {order} {direction}, messages.id DESC
+         LIMIT 50 OFFSET ?8"
+    ))?;
     let users_json = users
         .map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".into()))
         .unwrap_or_else(|| "[]".into());
@@ -135,7 +148,8 @@ fn search_regex(
             users_json,
             threads_active,
             threads_json,
-            regex
+            regex,
+            offset
         ],
         crate::db::search_result_from_row,
     )?;
@@ -152,7 +166,9 @@ pub async fn search(
     };
 
     let q = query.q.unwrap_or_default();
-    let preset = query.preset.unwrap_or_else(|| "30days".into());
+    let preset = query.preset.unwrap_or_else(|| "all".into());
+    let sort = query.sort.unwrap_or_else(|| "date".into());
+    let dir = query.dir.unwrap_or_else(|| "desc".into());
     let (from, to) = resolve_range(&preset, query.from.as_deref(), query.to.as_deref())?;
     let selected_users = parse_ids(query.user.as_deref())?;
     let selected_threads = parse_ids(query.thread.as_deref())?;
@@ -163,6 +179,9 @@ pub async fn search(
         &to,
         selected_users.as_deref(),
         selected_threads.as_deref(),
+        &sort,
+        dir == "desc",
+        0,
     )
     .await?;
     let emojis = db_call(&state, db::load_emojis).await?;
@@ -175,7 +194,6 @@ pub async fn search(
         &html::SearchRenderContext {
             user: &user,
             q: &q,
-            preset: &preset,
             from: &from,
             to: &to,
             emojis: &emojis,
@@ -184,6 +202,8 @@ pub async fn search(
             threads: &threads,
             selected_users: selected_users.as_deref(),
             selected_threads: selected_threads.as_deref(),
+            sort: &sort,
+            dir: &dir,
         },
         &results,
     ))
@@ -199,7 +219,9 @@ pub async fn search_results(
         return Ok(Redirect::to("/").into_response());
     };
     let q = query.q.unwrap_or_default();
-    let preset = query.preset.unwrap_or_else(|| "30days".into());
+    let preset = query.preset.unwrap_or_else(|| "all".into());
+    let sort = query.sort.unwrap_or_else(|| "date".into());
+    let dir = query.dir.unwrap_or_else(|| "desc".into());
     let (from, to) = resolve_range(&preset, query.from.as_deref(), query.to.as_deref())?;
     let selected_users = parse_ids(query.user.as_deref())?;
     let selected_threads = parse_ids(query.thread.as_deref())?;
@@ -210,16 +232,29 @@ pub async fn search_results(
         &to,
         selected_users.as_deref(),
         selected_threads.as_deref(),
+        &sort,
+        dir == "desc",
+        query.offset.unwrap_or(0).max(0),
     )
     .await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
-    Ok(Html(html::render_search_results(
-        &results,
-        &q,
-        &user,
-        &custom_emojis,
-    ))
-    .into_response())
+    let quick = headers
+        .get("hx-target")
+        .and_then(|value| value.to_str().ok())
+        == Some("quick-results");
+    let body = if quick {
+        html::render_search_results(&results, &q, &user, &custom_emojis)
+    } else {
+        html::render_search_rows(
+            &results,
+            &q,
+            &user,
+            &custom_emojis,
+            query.offset.unwrap_or(0).max(0) + 50,
+            results.len() == 50,
+        )
+    };
+    Ok(Html(body).into_response())
 }
 
 async fn run_search(
@@ -229,11 +264,12 @@ async fn run_search(
     to: &str,
     users: Option<&[i64]>,
     threads: Option<&[i64]>,
+    sort: &str,
+    descending: bool,
+    offset: i64,
 ) -> Result<Vec<SearchResult>, AppError> {
-    if q.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let regex = RegexBuilder::new(q)
+    let query = if q.trim().is_empty() { ".*" } else { q };
+    let regex = RegexBuilder::new(query)
         .case_insensitive(true)
         .build()
         .map_err(|_| AppError::bad_request("invalid regular expression"))?;
@@ -242,6 +278,7 @@ async fn run_search(
     let users = users.map(<[i64]>::to_vec);
     let threads = threads.map(<[i64]>::to_vec);
     let pattern = regex.as_str().to_owned();
+    let sort = sort.to_owned();
     db_call(state, move |db| {
         search_regex(
             db,
@@ -250,6 +287,9 @@ async fn run_search(
             &to,
             users.as_deref(),
             threads.as_deref(),
+            &sort,
+            descending,
+            offset,
         )
     })
     .await

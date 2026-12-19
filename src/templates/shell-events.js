@@ -64,13 +64,30 @@ function initializeSearchFilters(){
       });
     });
   });
+  document.querySelectorAll('.search-sort').forEach(button=>{
+    button.addEventListener('click',()=>{
+      const form=button.closest('form');
+      const sort=form.querySelector('input[name=sort]');
+      const dir=form.querySelector('input[name=dir]');
+      if(sort.value===button.dataset.sort)dir.value=dir.value==='asc'?'desc':'asc';
+      else{sort.value=button.dataset.sort;dir.value='asc';}
+      htmx.trigger(form,'searchfilterchange');
+    });
+  });
 }
 
 function updateJumpToLatest(layout=currentLayout()){
   const pane=layout?.querySelector('#messages');
   const button=layout?.querySelector('.jump-to-latest');
   if(!pane||!button)return;
-  button.hidden=pane.scrollHeight-pane.scrollTop-pane.clientHeight<36;
+  button.hidden=layout.dataset.atLatest==='true'&&pane.scrollHeight-pane.scrollTop-pane.clientHeight<36;
+}
+
+function scrollToLatest(layout=currentLayout()){
+  const pane=layout?.querySelector('#messages');
+  if(!pane||layout.dataset.atLatest!=='true')return;
+  pane.scrollTop=pane.scrollHeight;
+  requestAnimationFrame(()=>{pane.scrollTop=pane.scrollHeight;});
 }
 
 function scrollStorageKey(layout){
@@ -119,6 +136,50 @@ function showToast(message){
   setTimeout(()=>toast.remove(),2200);
 }
 
+function showUndoBanner(pending){
+  const remaining=Math.max(0,Math.ceil((pending.expiresAt-Date.now())/1000));
+  if(!remaining)return;
+  let banner=document.querySelector('.undo-banner');
+  if(!banner){
+    banner=document.createElement('div');
+    banner.className='undo-banner';
+    banner.innerHTML='<span></span><button type="button">Undo</button><span class="undo-seconds"></span>';
+    document.body.append(banner);
+  }
+  banner.querySelector('span').textContent=`${pending.label} hidden`;
+  const update=()=>{
+    const seconds=Math.max(0,Math.ceil((pending.expiresAt-Date.now())/1000));
+    banner.querySelector('.undo-seconds').textContent=`${seconds}s`;
+    if(!seconds){banner.remove();sessionStorage.removeItem('cheep:undo');}
+  };
+  update();
+  const timer=setInterval(update,1000);
+  banner.querySelector('button').onclick=async()=>{
+    const response=await fetch(`/undo/${pending.kind}/${pending.id}`,{method:'POST'});
+    if(response.ok){
+      clearInterval(timer);
+      sessionStorage.removeItem('cheep:undo');
+      location.reload();
+    }
+  };
+}
+
+document.addEventListener('submit',event=>{
+  const form=event.target;
+  const action=new URL(form.action,location.href).pathname;
+  let pending=null;
+  let match=action.match(/^\/messages\/(\d+)\/delete$/);
+  if(match)pending={kind:'message',id:match[1],label:'Message'};
+  match=action.match(/^\/users\/(\d+)\/kick$/);
+  if(match)pending={kind:'user',id:match[1],label:'User'};
+  match=action.match(/^\/threads\/(\d+)\/archive$/);
+  if(match&&form.querySelector('button')?.getAttribute('title')==='Archive thread')pending={kind:'thread',id:match[1],label:'Thread'};
+  if(pending){
+    pending.expiresAt=Date.now()+30000;
+    sessionStorage.setItem('cheep:undo',JSON.stringify(pending));
+  }
+});
+
 function scrollTargetIntoView(layout){
   const targetId=layout?.dataset.targetMessage;
   const target=targetId?document.getElementById(`message-${targetId}`):null;
@@ -137,6 +198,10 @@ function initializeChat(layout){
   if(!pane)return;
   const restore=()=>{
     if(scrollTargetIntoView(layout))return;
+    if(layout.dataset.atLatest==='true'){
+      pane.scrollTop=pane.scrollHeight;
+      return;
+    }
     const saved=localStorage.getItem(scrollStorageKey(layout));
     const anchor=saved?document.getElementById(saved):null;
     if(anchor){
@@ -226,8 +291,15 @@ document.addEventListener('htmx:afterSwap',event=>{
   const pane=document.getElementById('messages');
   if(target?.id==='layout'){
     initializeChat(target);
+    scrollToLatest(target);
   }else if(pane&&target?.id==='messages'){
-    pane.scrollTop=messageNearBottom?pane.scrollHeight:messageScrollTop;
+    const ownMessage=target.lastElementChild?.matches?.('.message')&&Number(target.lastElementChild.dataset.authorId)===Number(currentLayout()?.dataset.userId);
+    if(ownMessage||messageNearBottom){
+      pane.scrollTop=pane.scrollHeight;
+      if(!pane.querySelector('#newer-messages'))currentLayout().dataset.atLatest='true';
+    }else{
+      pane.scrollTop=messageScrollTop;
+    }
   }else if(pane&&target?.id==='older-messages'){
     pane.scrollTop=olderScrollTop+pane.scrollHeight-olderScrollHeight;
   }else if(pane&&target?.id==='newer-messages'){
@@ -244,9 +316,6 @@ document.addEventListener('htmx:afterSwap',event=>{
     }
     preservedAnchor=null;
   }
-  if(pane&&currentLayout()?.dataset.atLatest==='false'&&event.target?.closest?.('#messages')){
-    pane.querySelectorAll('.message-new').forEach(message=>message.remove());
-  }
   if(pane)decorateMentions(pane);
   updateJumpToLatest(currentLayout());
   target?.querySelectorAll?.('.reaction').forEach(reaction=>{
@@ -258,6 +327,7 @@ document.addEventListener('htmx:afterSwap',event=>{
 document.addEventListener('htmx:afterSettle',()=>{
   const layout=currentLayout();
   initializeChat(layout);
+  scrollToLatest(layout);
   if(typeof decorateMentions==='function')decorateMentions(layout);
   scrollTargetIntoView(layout);
 });
@@ -283,3 +353,9 @@ initializeChat(currentLayout());
 if(typeof decorateMentions==='function')decorateMentions(currentLayout());
 initializeTheme();
 initializeSearchFilters();
+try{
+  const pending=JSON.parse(sessionStorage.getItem('cheep:undo')||'null');
+  if(pending)showUndoBanner(pending);
+}catch(error){
+  sessionStorage.removeItem('cheep:undo');
+}

@@ -200,6 +200,10 @@
     @apply flex items-center gap-1;
   }
 
+  .sidebar-action {
+    @apply grid size-8 place-items-center rounded-lg text-base font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-950;
+  }
+
   .new-thread {
     @apply relative;
   }
@@ -311,8 +315,12 @@
     @apply relative;
   }
 
-  .thread-row details form {
-    @apply absolute left-auto right-0 top-8 z-30 w-56 gap-2 rounded-xl border border-slate-200 bg-white p-3 shadow-xl;
+  .thread-popover form {
+    @apply absolute left-auto right-0 top-9 z-50 w-64 gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-xl;
+  }
+
+  .thread-popover form input {
+    @apply w-full;
   }
 
   .last-read-rule {
@@ -685,6 +693,18 @@
     @apply pointer-events-none fixed inset-x-0 bottom-5 z-[200] flex justify-center;
   }
 
+  .undo-banner {
+    @apply fixed inset-x-0 bottom-5 z-[210] mx-auto flex w-fit items-center gap-3 rounded-xl bg-slate-950 px-4 py-3 text-sm font-medium text-white shadow-xl;
+  }
+
+  .undo-banner button {
+    @apply min-h-8 border-white/20 bg-white/10 px-3 py-1 text-white hover:bg-white/20;
+  }
+
+  .undo-seconds {
+    @apply text-xs text-slate-300;
+  }
+
   .toast {
     @apply translate-y-2 rounded-full bg-slate-950 px-4 py-2 text-sm font-medium text-white opacity-0 shadow-lg transition-all;
   }
@@ -762,8 +782,40 @@
     @apply text-xs font-semibold text-slate-600;
   }
 
-  .search-form {
-    @apply grid grid-cols-[minmax(16rem,1fr)_12rem_12rem_10rem] items-end gap-2;
+  .search-table {
+    @apply w-full table-fixed border-collapse text-left;
+  }
+
+  .search-table th {
+    @apply border-b border-slate-200 p-2 align-top text-xs font-semibold uppercase tracking-wide text-slate-600;
+  }
+
+  .search-table td {
+    @apply border-b border-slate-100 p-3 align-top text-sm;
+  }
+
+  .search-result-open {
+    @apply ml-2 inline-block text-xs font-semibold;
+  }
+
+  .search-thread-column { width: 18rem; }
+  .search-date-column { width: 14rem; }
+  .search-author-column { width: 14rem; }
+
+  .search-sort {
+    @apply mb-2 min-h-8 border-0 bg-transparent p-0 text-xs font-semibold shadow-none;
+  }
+
+  .search-date-controls {
+    @apply grid grid-cols-2 gap-1;
+  }
+
+  .search-date-controls input {
+    @apply min-h-9 min-w-0 px-2 text-xs;
+  }
+
+  .search-message-column input {
+    @apply mt-2 min-h-9 text-sm;
   }
 
   .search-filter {
@@ -776,6 +828,10 @@
 
   .search-filter-options {
     @apply absolute left-0 top-[calc(100%+0.5rem)] z-40 grid max-h-80 w-72 gap-1 overflow-hidden rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+  }
+
+  .search-more {
+    @apply py-4 text-center text-sm text-slate-500;
   }
 
   .search-filter-search {
@@ -797,6 +853,15 @@
   html[data-theme="dark"] .search-filter summary,
   html[data-theme="dark"] .search-filter-options {
     @apply border-zinc-700 bg-zinc-900 text-zinc-100;
+  }
+
+  html[data-theme="dark"] .search-table th,
+  html[data-theme="dark"] .search-table td {
+    @apply border-zinc-800 text-zinc-200;
+  }
+
+  html[data-theme="dark"] .search-table .body {
+    @apply text-zinc-200;
   }
 
   .custom-dates {
@@ -841,6 +906,10 @@
 
   .users-table .profile-fallback {
     @apply grid;
+  }
+
+  .username-secondary {
+    @apply ml-2 text-xs font-normal text-slate-400;
   }
 
   .avatar-placeholder {

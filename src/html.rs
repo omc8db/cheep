@@ -451,6 +451,7 @@ fn message_html_inner(
         include_str!("templates/message.html"),
         target_class = if target { "target" } else { "" },
         id = message.id,
+        author_id = message.author_id.unwrap_or(0),
         new_class = if new_message { "message-new" } else { "" },
         transition_name = format!("message-{}", message.id),
         edit = edit,
@@ -466,7 +467,12 @@ fn message_html_inner(
             name = escape_html(&message.author_name)
         ),
         created = escape_html(&message.created_at),
-        body = markdown_to_html(&message.content, custom_emojis, highlight, Some(&user.name),),
+        body = markdown_to_html(
+            &message.content,
+            custom_emojis,
+            highlight,
+            Some(&user.username),
+        ),
         attachments = attachments,
         reactions = reaction_html(message)
     )
@@ -535,10 +541,11 @@ pub fn render_chat_layout(
     let user_catalog = serde_json::to_string(
         &users
             .iter()
-            .filter(|candidate| candidate.role != "unverified")
+            .filter(|candidate| candidate.id != 1 && candidate.role != "unverified")
             .map(|candidate| {
                 serde_json::json!({
                     "name": candidate.name,
+                    "username": candidate.username,
                     "picture": candidate.picture.as_deref().map(picture_url)
                 })
             })
@@ -555,7 +562,10 @@ pub fn render_chat_layout(
                 custom_emojis,
                 target == Some(message.id),
             );
-            if last_read == message.id {
+            if last_read > 0
+                && last_read == message.id
+                && last_read < thread.last_message_id
+            {
                 format!(
                     r#"{rendered}<div class="last-read-rule" role="separator"><span>Last read</span></div>"#
                 )
@@ -574,6 +584,13 @@ pub fn render_chat_layout(
         thread_list = render_thread_list(threads, thread.id),
         name = escape_html(&thread.name),
         id = thread.id,
+        username = escape_html(&user.username),
+        active_threads = threads
+            .iter()
+            .filter(|thread| !thread.archived && !thread.muted)
+            .map(|thread| thread.id.to_string())
+            .collect::<Vec<_>>()
+            .join(","),
         user_id = user.id,
         target_id = target.map(|id| id.to_string()).unwrap_or_default(),
         at_latest = if target.is_none() { "true" } else { "false" },
@@ -640,7 +657,8 @@ pub fn render_settings(user: &User, error: Option<&str>) -> String {
             header = header(user),
             error = error,
             picture = picture,
-            name = escape_html(&user.name)
+            name = escape_html(&user.name),
+            username = escape_html(&user.username)
         ),
     )
 }
@@ -667,8 +685,9 @@ pub fn render_users(user: &User, users: &[User]) -> String {
                 String::new()
             };
             format!(
-                r#"<tr><td>{avatar}</td><td>{}</td><td>{}</td><td>{}</td><td>{actions}</td></tr>"#,
+                r#"<tr><td>{avatar}</td><td>{}<span class="username-secondary">@{}</span></td><td>{}</td><td>{}</td><td>{actions}</td></tr>"#,
                 escape_html(&u.name),
+                escape_html(&u.username),
                 escape_html(&u.email),
                 escape_html(&u.role)
             )
@@ -788,7 +807,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
     let SearchRenderContext {
         user,
         q,
-        preset,
         from,
         to,
         emojis,
@@ -797,20 +815,14 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
         threads,
         selected_users,
         selected_threads,
+        sort,
+        dir,
     } = context;
     let q = *q;
-    let preset = *preset;
+    let sort = *sort;
+    let dir = *dir;
     let from = *from;
     let to = *to;
-    let custom_dates = if preset == "custom" {
-        r#"<div class="custom-dates"><input name="from" type="date" value="{from}"><input name="to" type="date" value="{to}"></div>"#
-    } else {
-        ""
-    };
-    let custom_dates = custom_dates
-        .replace("{from}", &escape_html(from))
-        .replace("{to}", &escape_html(to));
-    let selected = |value: &str| if preset == value { " selected" } else { "" };
     let emoji_catalog = serde_json::to_string(emojis).unwrap_or_else(|_| "[]".into());
     shell(
         "Search",
@@ -818,22 +830,17 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             include_str!("templates/search.html"),
             header = header(user),
             q = escape_html(q),
-            days = selected("30days"),
-            today = selected("today"),
-            week = selected("week"),
-            month = selected("month"),
-            year = selected("year"),
-            all = selected("all"),
-            custom_selected = selected("custom"),
-            custom_dates = custom_dates,
+            from = escape_html(from),
+            to = escape_html(to),
             user_options = users
                 .iter()
-                .filter(|user| user.role != "unverified")
+                .filter(|user| user.id != 1 && user.role != "unverified")
                 .map(|user| format!(
-                    r#"<label><input type="checkbox" data-filter="user" value="{}"{}><span>{}</span></label>"#,
+                    r#"<label><input type="checkbox" data-filter="user" value="{}"{}><span>{} <small>@{}</small></span></label>"#,
                     user.id,
                     if selected_users.is_none_or(|ids| ids.contains(&user.id)) { " checked" } else { "" },
-                    escape_html(&user.name)
+                    escape_html(&user.name),
+                    escape_html(&user.username)
                 ))
                 .collect::<String>(),
             thread_options = threads
@@ -847,7 +854,18 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
                 .collect::<String>(),
             selected_users = selected_users.map(|ids| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "*".into()),
             selected_threads = selected_threads.map(|ids| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")).unwrap_or_else(|| "*".into()),
-            results = render_search_results(results, q, user, custom_emojis),
+            sort = escape_html(sort),
+            dir = escape_html(dir),
+            thread_sort = if sort == "thread" {
+                if dir == "asc" { "▲" } else { "▼" }
+            } else { "" },
+            date_sort = if sort == "date" {
+                if dir == "asc" { "▲" } else { "▼" }
+            } else { "" },
+            author_sort = if sort == "author" {
+                if dir == "asc" { "▲" } else { "▼" }
+            } else { "" },
+            rows = render_search_rows(results, q, user, custom_emojis, 50, results.len() == 50),
             emoji_catalog = emoji_catalog
         ),
     )
@@ -856,7 +874,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
 pub struct SearchRenderContext<'a> {
     pub user: &'a User,
     pub q: &'a str,
-    pub preset: &'a str,
     pub from: &'a str,
     pub to: &'a str,
     pub emojis: &'a [Emoji],
@@ -865,6 +882,44 @@ pub struct SearchRenderContext<'a> {
     pub threads: &'a [Thread],
     pub selected_users: Option<&'a [i64]>,
     pub selected_threads: Option<&'a [i64]>,
+    pub sort: &'a str,
+    pub dir: &'a str,
+}
+
+pub fn render_search_rows(
+    results: &[SearchResult],
+    query: &str,
+    user: &User,
+    custom_emojis: &[Emoji],
+    next_offset: i64,
+    has_more: bool,
+) -> String {
+    let mut output = results
+        .iter()
+        .map(|result| {
+            let content = markdown_to_html(
+                &result.message.content,
+                custom_emojis,
+                Some((query, "regex")),
+                Some(&user.username),
+            );
+            format!(
+                r#"<tr><td><a href="/threads/{thread_id}?message={id}">{thread}</a></td><td>{date}</td><td class="body">{content}<a class="search-result-open" href="/threads/{thread_id}?message={id}" aria-label="Open message">Open</a></td><td>{author}</td></tr>"#,
+                thread_id = result.thread_id,
+                id = result.id,
+                thread = escape_html(&result.thread_name),
+                date = escape_html(&result.message.created_at),
+                content = content,
+                author = escape_html(&result.message.author_name),
+            )
+        })
+        .collect::<String>();
+    if has_more {
+        output.push_str(&format!(
+            r##"<tr id="search-more"><td colspan="4"><div class="search-more" hx-get="/search/results" hx-include="#search-controls" hx-vals='{{"offset":{next_offset}}}' hx-trigger="intersect once" hx-target="#search-more" hx-swap="outerHTML">Loading…</div></td></tr>"##
+        ));
+    }
+    output
 }
 
 #[cfg(test)]

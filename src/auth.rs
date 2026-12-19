@@ -20,6 +20,7 @@ pub struct LoginForm {
 #[derive(Deserialize)]
 pub struct RegisterForm {
     name: String,
+    username: String,
     email: String,
     password: String,
     password_confirm: String,
@@ -227,9 +228,15 @@ pub async fn register(
     Form(form): Form<RegisterForm>,
 ) -> Result<Response, AppError> {
     let name = form.name.trim().to_owned();
+    let username = form.username.trim().to_lowercase();
     let email = form.email.trim().to_lowercase();
     if name.is_empty()
         || name.len() > 100
+        || username.is_empty()
+        || username.len() > 32
+        || !username
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
         || !email.contains('@')
         || email.len() > 254
         || form.password.len() < 8
@@ -258,9 +265,23 @@ pub async fn register(
         )
             .into_response());
     }
+    let username_owned = username.clone();
+    let username_exists = db_call(&state, move |db| {
+        db::username_taken(db, &username_owned, None)
+    })
+    .await?;
+    if username_exists {
+        return Ok((
+            StatusCode::CONFLICT,
+            Html(html::render_register(Some(
+                "That username is already taken",
+            ))),
+        )
+            .into_response());
+    }
 
     let (user_id, message_id) = db_call(&state, move |db| {
-        db::create_user(db, &name, &email, &password_hash)
+        db::create_user(db, &name, &username, &email, &password_hash)
     })
     .await?;
     chat::broadcast_system_message(&state, message_id);
@@ -303,6 +324,7 @@ pub async fn update_profile(
     };
 
     let mut name = None;
+    let mut username = None;
     let mut picture = None;
     while let Some(field) = multipart
         .next_field()
@@ -317,6 +339,13 @@ pub async fn update_profile(
                     .await
                     .map_err(|_| AppError::bad_request("invalid name"))?,
             );
+        } else if field_name == "username" {
+            username = Some(
+                field
+                    .text()
+                    .await
+                    .map_err(|_| AppError::bad_request("invalid username"))?,
+            );
         } else if field_name == "picture" {
             let bytes = field
                 .bytes()
@@ -330,10 +359,34 @@ pub async fn update_profile(
 
     let name = name.unwrap_or_default();
     let name = name.trim();
-    if name.is_empty() || name.len() > 100 {
+    let username = username.unwrap_or_default().trim().to_lowercase();
+    if name.is_empty()
+        || name.len() > 100
+        || username.is_empty()
+        || username.len() > 32
+        || !username
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_')
+    {
         return Ok((
             StatusCode::BAD_REQUEST,
             Html(html::render_settings(&user, Some("Invalid name"))),
+        )
+            .into_response());
+    }
+    let username_owned = username.clone();
+    let current_id = user.id;
+    let username_exists = db_call(&state, move |db| {
+        db::username_taken(db, &username_owned, Some(current_id))
+    })
+    .await?;
+    if username_exists {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Html(html::render_settings(
+                &user,
+                Some("That username is already taken"),
+            )),
         )
             .into_response());
     }
@@ -355,7 +408,7 @@ pub async fn update_profile(
 
     let name_owned = name.to_owned();
     db_call(&state, move |db| {
-        db::update_user_profile(db, user.id, &name_owned, picture_path.as_deref())
+        db::update_user_profile(db, user.id, &name_owned, &username, picture_path.as_deref())
     })
     .await?;
     Ok(Redirect::to("/settings").into_response())

@@ -283,6 +283,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/threads/{id}/mute", post(chat::toggle_mute))
         .route("/threads/{id}/rename", post(chat::rename_thread))
         .route("/threads/{id}/archive", post(chat::toggle_archive))
+        .route("/undo/{kind}/{id}", post(chat::undo))
         .route("/threads/read", post(chat::mark_all_read))
         .route("/threads/archived", get(chat::archived_threads))
         .route("/search", get(search::search))
@@ -326,8 +327,15 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(owner.role, "admin");
+        assert_eq!(
+            db::find_user_by_email(&conn, "admin@example.test")
+                .unwrap()
+                .unwrap()
+                .username,
+            "admin"
+        );
         let (user_id, request_id) =
-            db::create_user(&conn, "Wren", "wren@example.test", "hash").unwrap();
+            db::create_user(&conn, "Wren", "wren", "wren@example.test", "hash").unwrap();
         assert_eq!(
             db::find_user_by_email(&conn, "wren@example.test")
                 .unwrap()

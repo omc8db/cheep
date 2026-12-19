@@ -429,8 +429,50 @@ pub async fn delete_message(
     if !deleted {
         return Err(AppError::unauthorized());
     }
-    delete_uploads(&state.upload_dir, message_id);
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
+}
+
+pub async fn undo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((kind, id)): Path<(String, i64)>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    match kind.as_str() {
+        "message" => {
+            let restored = db_call(&state, move |db| db::restore_message(db, id)).await?;
+            if !restored {
+                return Err(AppError::not_found());
+            }
+            let thread_id = db_call(&state, move |db| db::message_thread_id(db, id))
+                .await?
+                .ok_or_else(AppError::not_found)?;
+            let thread_updates = state.clone();
+            let _ = thread_updates
+                .thread_updates
+                .send(crate::ThreadUpdate::Activity {
+                    thread_id,
+                    author_id: user.id,
+                });
+        }
+        "thread" => {
+            let restored = db_call(&state, move |db| db::restore_thread(db, id)).await?;
+            if !restored {
+                return Err(AppError::not_found());
+            }
+            let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
+        }
+        "user" if user.role == "admin" => {
+            let restored = db_call(&state, move |db| db::restore_user(db, id)).await?;
+            if !restored {
+                return Err(AppError::not_found());
+            }
+        }
+        _ => return Err(AppError::bad_request("invalid undo type")),
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn react(

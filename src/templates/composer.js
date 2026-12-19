@@ -18,7 +18,7 @@ function initComposer(root){
   };
   const insertMention=user=>{
     const end=composer.selectionStart;
-    composer.setRangeText('@'+user.name+' ',mentionStart,end,'end');
+    composer.setRangeText('@'+user.username+' ',mentionStart,end,'end');
     closeMentions();
     resize();
     composer.focus();
@@ -27,7 +27,7 @@ function initComposer(root){
     const options=mentionPopup.querySelector('.mention-options');
     options.replaceChildren();
     const term=filter.toLocaleLowerCase();
-    for(const user of userCatalog.filter(user=>user.name.toLocaleLowerCase().includes(term))){
+    for(const user of userCatalog.filter(user=>user.username.toLocaleLowerCase().includes(term)||user.name.toLocaleLowerCase().includes(term))){
       const button=document.createElement('button');
       button.type='button';
       button.className='mention-choice';
@@ -43,7 +43,7 @@ function initComposer(root){
         button.append(avatar);
       }
       const name=document.createElement('span');
-      name.textContent=user.name;
+      name.textContent=`${user.name} (@${user.username})`;
       button.append(name);
       button.addEventListener('click',()=>insertMention(user));
       options.append(button);
@@ -60,7 +60,7 @@ function initComposer(root){
   };
   const detectMention=()=>{
     const before=composer.value.slice(0,composer.selectionStart);
-    const match=before.match(/(?:^|\s)@([^\n@]*)$/);
+    const match=before.match(/(?:^|\s)@([^\s@]*)$/);
     if(!match){
       closeMentions();
       mentionStart=-1;
@@ -146,7 +146,9 @@ function initComposer(root){
     const name=e.target.closest('.username')?.dataset.name;
     if(!name)return;
     const start=composer.selectionStart,end=composer.selectionEnd;
-    composer.setRangeText('@'+name+' ',start,end,'end');
+    const user=userCatalog.find(candidate=>candidate.name===name);
+    if(!user)return;
+    composer.setRangeText('@'+user.username+' ',start,end,'end');
     composer.focus();
   });
   fileInput.addEventListener('change',()=>{
@@ -158,9 +160,9 @@ function initComposer(root){
 function decorateMentions(root){
   const catalogElement=root?.querySelector?.('#user-catalog')||document.getElementById('user-catalog');
   if(!catalogElement)return;
-  const users=JSON.parse(catalogElement.textContent||'[]').sort((a,b)=>b.name.length-a.name.length);
+  const users=JSON.parse(catalogElement.textContent||'[]').sort((a,b)=>b.username.length-a.username.length);
   if(!users.length)return;
-  const names=users.map(user=>user.name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
+  const names=users.map(user=>user.username.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
   const matcher=new RegExp(`@(${names.join('|')})(?=$|[^\\p{L}\\p{N}_])`,'giu');
   const renderCard=(container,user)=>{
     const card=document.createElement('span');
@@ -177,13 +179,13 @@ function decorateMentions(root){
       card.append(fallback);
     }
     const name=document.createElement('strong');
-    name.textContent=user.name;
+    name.textContent=`${user.name} (@${user.username})`;
     card.append(name);
     container.append(card);
   };
   root.querySelectorAll?.('.body .tagged-mention').forEach(element=>{
     if(element.dataset.user)return;
-    const user=users.find(candidate=>candidate.name.toLocaleLowerCase()===element.textContent.slice(1).toLocaleLowerCase());
+    const user=users.find(candidate=>candidate.username.toLocaleLowerCase()===element.textContent.slice(1).toLocaleLowerCase());
     if(!user)return;
     element.classList.add('mention-tag');
     element.dataset.user=user.name;
@@ -204,7 +206,7 @@ function decorateMentions(root){
     let cursor=0;
     for(const match of value.matchAll(matcher)){
       fragment.append(value.slice(cursor,match.index));
-      const user=users.find(candidate=>candidate.name.toLocaleLowerCase()===match[1].toLocaleLowerCase());
+      const user=users.find(candidate=>candidate.username.toLocaleLowerCase()===match[1].toLocaleLowerCase());
       const mention=document.createElement('span');
       mention.className='mention-tag';
       mention.dataset.user=user.name;

@@ -19,10 +19,10 @@ accounts await admin approval, announced by System messages in General.
 SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.sqlite3`.
 
 ```sql
-users(id, name, email UNIQUE, password_hash, picture, role, created_at)
+users(id, name, username UNIQUE, email UNIQUE, password_hash, picture, role, deleted_at, created_at)
 sessions(id PRIMARY KEY, user_id, expires_at)
 threads(id, name, parent_id, last_message_id, archived)
-messages(id, thread_id, user_id, created_at, content, attachments)
+messages(id, thread_id, user_id, created_at, content, attachments, deleted_at)
 emojis(id, name UNIQUE, unicode, filename)
 reactions(message_id, user_id, emoji_id)
 last_seen(user_id, thread_id, message_id, tagged)
@@ -30,6 +30,7 @@ mutes(user_id, thread_id)
 ```
 
 User ID 1 is reserved for the system account. `attachments` is a JSON array.
+Users and messages use soft deletion so destructive actions can be undone.
 Message search is evaluated with SQLite date/user/thread filters followed by
 the configured Rust regular expression, without maintaining an FTS table.
 SQLite tuning settings are optimized to be performant and MicroSD card friendly on a pi

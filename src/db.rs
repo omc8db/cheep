@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params};
 pub struct User {
     pub id: i64,
     pub name: String,
+    pub username: String,
     pub email: String,
     pub password_hash: String,
     pub picture: Option<String>,
@@ -177,10 +178,12 @@ pub fn open_database(
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
+            username TEXT NOT NULL UNIQUE,
             email TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             picture TEXT,
             role TEXT NOT NULL DEFAULT 'standard',
+            deleted_at TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -236,7 +239,8 @@ pub fn open_database(
             user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             content TEXT NOT NULL,
-            attachments TEXT NOT NULL DEFAULT '[]'
+            attachments TEXT NOT NULL DEFAULT '[]',
+            deleted_at TEXT
         );
 
         CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
@@ -250,8 +254,8 @@ pub fn open_database(
             ON threads(archived, last_message_id);
         CREATE INDEX IF NOT EXISTS users_role_name ON users(role, name);
 
-        INSERT OR IGNORE INTO users (id, name, email, password_hash, role)
-        VALUES (1, 'System', 'system@localhost', '!', 'system');
+        INSERT OR IGNORE INTO users (id, name, username, email, password_hash, role)
+        VALUES (1, 'System', 'system', 'system@localhost', '!', 'system');
         INSERT OR IGNORE INTO threads (id, name, parent_id)
         VALUES (1, 'General', NULL);
         ",
@@ -266,8 +270,20 @@ pub fn open_database(
             .map_err(|_| "could not hash bootstrap password")?
             .to_string();
         db.execute(
-            "INSERT INTO users (name, email, password_hash, role) VALUES (?1, ?2, ?3, 'admin')",
-            params![admin.name.trim(), admin.email.trim().to_lowercase(), hash],
+            "INSERT INTO users (name, username, email, password_hash, role)
+             VALUES (?1, ?2, ?3, ?4, 'admin')",
+            params![
+                admin.name.trim(),
+                admin
+                    .name
+                    .trim()
+                    .chars()
+                    .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
+                    .collect::<String>()
+                    .to_lowercase(),
+                admin.email.trim().to_lowercase(),
+                hash
+            ],
         )?;
     }
     db.execute_batch("COMMIT")?;
@@ -287,34 +303,51 @@ fn seed_standard_emojis(db: &Connection) -> rusqlite::Result<()> {
 
 pub fn find_user_by_email(db: &Connection, email: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(
-        "SELECT id, name, password_hash, picture, role, email
-         FROM users WHERE email = ?1",
+        "SELECT id, name, username, password_hash, picture, role, email
+         FROM users WHERE email = ?1 AND deleted_at IS NULL",
         [email],
         |row| {
             Ok(User {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                password_hash: row.get(2)?,
-                picture: row.get(3)?,
-                role: row.get(4)?,
-                email: row.get(5)?,
+                username: row.get(2)?,
+                password_hash: row.get(3)?,
+                picture: row.get(4)?,
+                role: row.get(5)?,
+                email: row.get(6)?,
             })
         },
     )
     .optional()
 }
 
+pub fn username_taken(
+    db: &Connection,
+    username: &str,
+    except_user: Option<i64>,
+) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM users
+            WHERE username = ?1 AND (?2 IS NULL OR id != ?2)
+         )",
+        params![username, except_user],
+        |row| row.get(0),
+    )
+}
+
 pub fn create_user(
     db: &Connection,
     name: &str,
+    username: &str,
     email: &str,
     password_hash: &str,
 ) -> rusqlite::Result<(i64, i64)> {
     let tx = db.unchecked_transaction()?;
     db.execute(
-        "INSERT INTO users (name, email, password_hash, role)
-         VALUES (?1, ?2, ?3, 'unverified')",
-        params![name, email, password_hash],
+        "INSERT INTO users (name, username, email, password_hash, role)
+         VALUES (?1, ?2, ?3, ?4, 'unverified')",
+        params![name, username, email, password_hash],
     )?;
     let id = db.last_insert_rowid();
     let message_id = insert_system_message(
@@ -339,17 +372,18 @@ pub fn update_user_profile(
     db: &Connection,
     user_id: i64,
     name: &str,
+    username: &str,
     picture: Option<&str>,
 ) -> rusqlite::Result<()> {
     if let Some(picture) = picture {
         db.execute(
-            "UPDATE users SET name = ?1, picture = ?2 WHERE id = ?3",
-            params![name, picture, user_id],
+            "UPDATE users SET name = ?1, username = ?2, picture = ?3 WHERE id = ?4",
+            params![name, username, picture, user_id],
         )?;
     } else {
         db.execute(
-            "UPDATE users SET name = ?1 WHERE id = ?2",
-            params![name, user_id],
+            "UPDATE users SET name = ?1, username = ?2 WHERE id = ?3",
+            params![name, username, user_id],
         )?;
     }
     Ok(())
@@ -369,19 +403,22 @@ pub fn update_user_password(
 
 pub fn find_user_by_session(db: &Connection, session_id: &str) -> rusqlite::Result<Option<User>> {
     db.query_row(
-        "SELECT users.id, users.name, users.password_hash, users.picture, users.role, users.email
+        "SELECT users.id, users.name, users.username, users.password_hash, users.picture, users.role, users.email
          FROM sessions
          JOIN users ON users.id = sessions.user_id
-         WHERE sessions.id = ?1 AND sessions.expires_at > datetime('now')",
+         WHERE sessions.id = ?1
+           AND sessions.expires_at > datetime('now')
+           AND users.deleted_at IS NULL",
         [session_id],
         |row| {
             Ok(User {
                 id: row.get(0)?,
                 name: row.get(1)?,
-                password_hash: row.get(2)?,
-                picture: row.get(3)?,
-                role: row.get(4)?,
-                email: row.get(5)?,
+                username: row.get(2)?,
+                password_hash: row.get(3)?,
+                picture: row.get(4)?,
+                role: row.get(5)?,
+                email: row.get(6)?,
             })
         },
     )
@@ -422,6 +459,7 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
                 AND EXISTS (
                     SELECT 1 FROM messages
                     WHERE messages.thread_id = threads.id
+                      AND messages.deleted_at IS NULL
                       AND messages.user_id != ?1
                       AND messages.id > COALESCE((
                         SELECT message_id FROM last_seen
@@ -431,6 +469,7 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
                 ),
                 (SELECT COUNT(*) FROM messages
                  WHERE messages.thread_id = threads.id
+                   AND messages.deleted_at IS NULL
                    AND messages.user_id != ?1
                    AND messages.id > COALESCE((
                         SELECT message_id FROM last_seen
@@ -631,7 +670,7 @@ pub fn load_messages(
                 ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
-         WHERE messages.thread_id = ?1
+         WHERE messages.thread_id = ?1 AND messages.deleted_at IS NULL
          ORDER BY messages.id DESC
          LIMIT ?3",
     )?;
@@ -699,7 +738,7 @@ pub fn load_messages_before(
                 ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
-         WHERE messages.thread_id = ?1 AND messages.id < ?2
+         WHERE messages.thread_id = ?1 AND messages.id < ?2 AND messages.deleted_at IS NULL
          ORDER BY messages.id DESC
          LIMIT ?3",
     )?;
@@ -749,7 +788,7 @@ pub fn find_message_on_date(
 ) -> rusqlite::Result<Option<i64>> {
     db.query_row(
         "SELECT id FROM messages
-         WHERE thread_id = ?1 AND created_at >= date(?2)
+         WHERE thread_id = ?1 AND created_at >= date(?2) AND deleted_at IS NULL
          ORDER BY id ASC
          LIMIT 1",
         params![thread_id, date],
@@ -798,7 +837,7 @@ fn load_messages_for_range(
                 ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
-         WHERE messages.thread_id = ?1 AND {predicate}
+         WHERE messages.thread_id = ?1 AND messages.deleted_at IS NULL AND {predicate}
          ORDER BY {ordering}
          LIMIT ?3"
     );
@@ -863,7 +902,7 @@ pub fn load_message(
                 ), '[]')
          FROM messages
          LEFT JOIN users ON users.id = messages.user_id
-         WHERE messages.id = ?1",
+         WHERE messages.id = ?1 AND messages.deleted_at IS NULL",
         params![message_id, user_id],
         |row| {
             let attachments: String = row.get(6)?;
@@ -885,7 +924,7 @@ pub fn load_message(
 
 pub fn message_thread_id(db: &Connection, message_id: i64) -> rusqlite::Result<Option<i64>> {
     db.query_row(
-        "SELECT thread_id FROM messages WHERE id = ?1",
+        "SELECT thread_id FROM messages WHERE id = ?1 AND deleted_at IS NULL",
         [message_id],
         |row| row.get(0),
     )
@@ -909,15 +948,15 @@ pub fn insert_message(
         params![id, thread_id],
     )?;
 
-    let mut statement = db.prepare("SELECT id, name FROM users")?;
+    let mut statement = db.prepare("SELECT id, username FROM users WHERE id != 1")?;
     let users = statement
         .query_map([], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let content = content.to_lowercase();
-    for (user_id, name) in users {
-        if content.contains(&format!("@{}", name.to_lowercase())) {
+    for (user_id, username) in users {
+        if content.contains(&format!("@{}", username.to_lowercase())) {
             db.execute(
                 "INSERT INTO last_seen (user_id, thread_id, message_id, tagged)
                  VALUES (?1, ?2, ?3, 1)
@@ -951,6 +990,25 @@ pub fn delete_message(db: &Connection, message_id: i64) -> rusqlite::Result<()> 
     Ok(())
 }
 
+pub fn restore_message(db: &Connection, message_id: i64) -> rusqlite::Result<bool> {
+    let restored = db.execute(
+        "UPDATE messages SET deleted_at = NULL WHERE id = ?1",
+        [message_id],
+    )? == 1;
+    if restored {
+        db.execute(
+            "UPDATE threads
+             SET last_message_id = (
+                 SELECT MAX(id) FROM messages
+                 WHERE thread_id = threads.id AND deleted_at IS NULL
+             )
+             WHERE id = (SELECT thread_id FROM messages WHERE id = ?1)",
+            [message_id],
+        )?;
+    }
+    Ok(restored)
+}
+
 pub fn update_message(db: &Connection, message_id: i64, content: &str) -> rusqlite::Result<()> {
     db.execute(
         "UPDATE messages SET content = ?1 WHERE id = ?2",
@@ -968,7 +1026,7 @@ pub fn delete_message_for_user(
     let allowed = db.query_row(
         "SELECT EXISTS(
              SELECT 1 FROM messages
-             WHERE id = ?1 AND (?2 OR user_id = ?3)
+             WHERE id = ?1 AND deleted_at IS NULL AND (?2 OR user_id = ?3)
          )",
         params![message_id, admin, user_id],
         |row| row.get::<_, bool>(0),
@@ -980,14 +1038,14 @@ pub fn delete_message_for_user(
         "UPDATE threads
          SET last_message_id = (
              SELECT MAX(id) FROM messages
-             WHERE thread_id = threads.id AND id != ?1
+             WHERE thread_id = threads.id AND id != ?1 AND deleted_at IS NULL
          )
          WHERE last_message_id = ?1",
         [message_id],
     )?;
     let deleted = db.execute(
-        "DELETE FROM messages
-         WHERE id = ?1 AND (?2 OR user_id = ?3)",
+        "UPDATE messages SET deleted_at = CURRENT_TIMESTAMP
+         WHERE id = ?1 AND (?2 OR user_id = ?3) AND deleted_at IS NULL",
         params![message_id, admin, user_id],
     )?;
     Ok(deleted == 1)
@@ -1077,18 +1135,19 @@ pub fn toggle_archive(db: &Connection, thread_id: i64) -> rusqlite::Result<bool>
 
 pub fn load_users(db: &Connection) -> rusqlite::Result<Vec<User>> {
     let mut statement = db.prepare(
-        "SELECT id, name, password_hash, picture, role, email
-         FROM users WHERE id != 1
+        "SELECT id, name, username, password_hash, picture, role, email
+         FROM users WHERE id != 1 AND deleted_at IS NULL
          ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END, name COLLATE NOCASE, id",
     )?;
     let rows = statement.query_map([], |row| {
         Ok(User {
             id: row.get(0)?,
             name: row.get(1)?,
-            password_hash: row.get(2)?,
-            picture: row.get(3)?,
-            role: row.get(4)?,
-            email: row.get(5)?,
+            username: row.get(2)?,
+            password_hash: row.get(3)?,
+            picture: row.get(4)?,
+            role: row.get(5)?,
+            email: row.get(6)?,
         })
     })?;
     rows.collect()
@@ -1104,7 +1163,31 @@ pub fn kick_user(db: &Connection, admin_id: i64, target_id: i64) -> rusqlite::Re
         return Ok(false);
     }
 
-    Ok(db.execute("DELETE FROM users WHERE id = ?1", [target_id])? == 1)
+    Ok(db.execute(
+        "UPDATE users SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?1 AND id != 1",
+        [target_id],
+    )? == 1)
+}
+
+pub fn restore_user(db: &Connection, user_id: i64) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "UPDATE users SET deleted_at = NULL WHERE id = ?1 AND id != 1",
+        [user_id],
+    )? == 1)
+}
+
+pub fn restore_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<bool> {
+    Ok(db.execute(
+        "WITH RECURSIVE descendants(id) AS (
+             SELECT id FROM threads WHERE id = ?1
+             UNION ALL
+             SELECT threads.id FROM threads
+             JOIN descendants ON threads.parent_id = descendants.id
+         )
+         UPDATE threads SET archived = 0
+         WHERE id IN (SELECT id FROM descendants)",
+        [thread_id],
+    )? > 0)
 }
 
 pub fn set_user_role(
@@ -1239,6 +1322,7 @@ pub fn load_reaction_leaderboard(db: &Connection) -> rusqlite::Result<Vec<(Emoji
          JOIN reactions ON reactions.emoji_id = emojis.id
          JOIN messages ON messages.id = reactions.message_id
            AND messages.created_at >= datetime('now', '-1 month')
+           AND messages.deleted_at IS NULL
          GROUP BY emojis.id
          ORDER BY uses DESC, emojis.name
          LIMIT 100",
@@ -1285,10 +1369,15 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
             .hash_password(b"test-password")
             .map_err(|_| rusqlite::Error::InvalidQuery)?
             .to_string();
+        let username = name
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
         db.execute(
-            "INSERT OR IGNORE INTO users (name, email, password_hash, role)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![name, email, password_hash, role],
+            "INSERT OR IGNORE INTO users (name, username, email, password_hash, role)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![name, username, email, password_hash, role],
         )?;
         let picture = format!("https://i.pravatar.cc/128?img={}", index + 1);
         db.execute(
@@ -1390,7 +1479,7 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
         )?;
         db.execute_batch(
             "UPDATE threads SET last_message_id = (
-                SELECT MAX(id) FROM messages WHERE thread_id = threads.id
+                SELECT MAX(id) FROM messages WHERE thread_id = threads.id AND deleted_at IS NULL
             );",
         )?;
     }
@@ -1414,7 +1503,8 @@ mod tests {
         };
         let db = open_database(&path, Some(&admin)).unwrap();
         let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
-        let (other_id, _) = create_user(&db, "Other", "other@example.test", "hash").unwrap();
+        let (other_id, _) =
+            create_user(&db, "Other", "other", "other@example.test", "hash").unwrap();
         let child = create_thread(&db, "Child", Some(1)).unwrap();
         let grandchild = create_thread(&db, "Grandchild", Some(child)).unwrap();
         let first = insert_message(&db, child, other_id, "one").unwrap();
@@ -1476,6 +1566,44 @@ mod tests {
         assert!(newer.len() <= 50);
         assert!(older.iter().all(|message| message.id < target[0].id));
         assert!(newer.iter().all(|message| message.id > target[49].id));
+        drop(db);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn soft_deleted_messages_and_users_can_be_restored() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-soft-delete-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let owner = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let (user_id, _) =
+            create_user(&db, "Deleted", "deleted", "deleted@example.test", "hash").unwrap();
+        let message_id = insert_message(&db, 1, owner.id, "temporary").unwrap();
+        assert!(delete_message_for_user(&db, message_id, owner.id, false).unwrap());
+        assert!(load_message(&db, owner.id, message_id).unwrap().is_none());
+        assert!(restore_message(&db, message_id).unwrap());
+        assert!(load_message(&db, owner.id, message_id).unwrap().is_some());
+        assert!(kick_user(&db, owner.id, user_id).unwrap());
+        assert!(
+            load_users(&db)
+                .unwrap()
+                .iter()
+                .all(|user| user.id != user_id)
+        );
+        assert!(restore_user(&db, user_id).unwrap());
+        assert!(
+            load_users(&db)
+                .unwrap()
+                .iter()
+                .any(|user| user.id == user_id)
+        );
         drop(db);
         let _ = std::fs::remove_file(path);
     }

@@ -1,18 +1,25 @@
-<main class="app-shell">{header}<section class="panel page-panel"><div class="page-header"><h2>Search messages</h2></div>
-<form class="search-form" action="/search" method="get" hx-get="/search/results"
-hx-trigger="input changed delay:300ms, change changed delay:300ms, searchfilterchange" hx-target="#search-results" hx-sync="closest form:replace">
-<input class="search-query" name="q" type="search" value="{q}" placeholder="Search with a regular expression" aria-label="Search message bodies">
+<main class="app-shell">{header}<section class="panel page-panel search-page">
+<form id="search-controls" action="/search" method="get" hx-get="/search/results"
+hx-trigger="input changed delay:300ms, change changed delay:300ms, searchfilterchange" hx-target="#search-rows" hx-swap="innerHTML">
 <input type="hidden" name="user" value="{selected_users}">
-<details class="search-filter"><summary>Users</summary><div class="search-filter-options">
-<input class="search-filter-search" type="search" placeholder="Filter users" aria-label="Filter users">
-<label><input type="checkbox" data-select-all="user"><strong>Select all</strong></label>
-<div class="search-filter-items">{user_options}</div></div></details>
 <input type="hidden" name="thread" value="{selected_threads}">
-<details class="search-filter"><summary>Threads</summary><div class="search-filter-options">
+<input type="hidden" name="sort" value="{sort}">
+<input type="hidden" name="dir" value="{dir}">
+<table class="search-table">
+<thead><tr>
+<th class="search-thread-column"><button type="button" class="search-sort" data-sort="thread">Thread {thread_sort}</button>
+<details class="search-filter"><summary>Filter threads</summary><div class="search-filter-options">
 <input class="search-filter-search" type="search" placeholder="Filter threads" aria-label="Filter threads">
 <label><input type="checkbox" data-select-all="thread"><strong>Select all</strong></label>
-<div class="search-filter-items">{thread_options}</div></div></details>
-<select name="preset" aria-label="Date range" onchange="this.form.querySelector('.custom-dates')?.remove();this.value==='custom'&&this.form.insertAdjacentHTML('beforeend','<div class=custom-dates><input name=from type=date aria-label=From><input name=to type=date aria-label=To></div>')">
-<option value="30days"{days}>Last 30 days</option><option value="today"{today}>Today</option><option value="week"{week}>This week</option><option value="month"{month}>This month</option><option value="year"{year}>This year</option><option value="all"{all}>All time</option><option value="custom"{custom_selected}>Custom</option></select>
-{custom_dates}</form><div id="search-results" class="search-results">{results}</div>
-<script id="emoji-catalog" type="application/json">{emoji_catalog}</script></section></main>
+<div class="search-filter-items">{thread_options}</div></div></details></th>
+<th class="search-date-column"><button type="button" class="search-sort" data-sort="date">Date {date_sort}</button>
+<div class="search-date-controls"><input name="from" type="date" value="{from}" aria-label="From date"><input name="to" type="date" value="{to}" aria-label="To date"></div></th>
+<th class="search-message-column">Message<input name="q" type="search" value="{q}" placeholder="Regex" aria-label="Search messages"></th>
+<th class="search-author-column"><button type="button" class="search-sort" data-sort="author">Author {author_sort}</button>
+<details class="search-filter"><summary>Filter authors</summary><div class="search-filter-options">
+<input class="search-filter-search" type="search" placeholder="Filter authors" aria-label="Filter authors">
+<label><input type="checkbox" data-select-all="user"><strong>Select all</strong></label>
+<div class="search-filter-items">{user_options}</div></div></details></th>
+</tr></thead>
+<tbody id="search-rows">{rows}</tbody>
+</table></form><script id="emoji-catalog" type="application/json">{emoji_catalog}</script></section></main>
