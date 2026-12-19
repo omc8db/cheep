@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::Multipart;
@@ -8,6 +8,46 @@ use axum_extra::extract::Multipart;
 use crate::{
     AppError, AppState, auth::current_user, db, db_call, html, upload::save_reaction_emoji,
 };
+
+pub async fn catalog(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    if current_user(&state, &headers).await?.is_none() {
+        return Err(AppError::unauthorized());
+    }
+    let emojis = db_call(&state, db::load_emojis).await?;
+    let json = serde_json::to_string(&emojis).map_err(|error| {
+        eprintln!("could not serialize emoji catalog: {error}");
+        AppError::internal("could not serialize emoji catalog")
+    })?;
+    let hash = json.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    let etag = format!("\"{hash:016x}\"");
+    let not_modified = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|tag| {
+                let tag = tag.trim();
+                tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag
+            })
+        });
+    let response_headers = [
+        (
+            header::CONTENT_TYPE,
+            "application/json; charset=utf-8".to_owned(),
+        ),
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+        (header::ETAG, etag),
+    ];
+    Ok(if not_modified {
+        (StatusCode::NOT_MODIFIED, response_headers, "").into_response()
+    } else {
+        (StatusCode::OK, response_headers, json).into_response()
+    })
+}
 
 pub async fn page(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
     let Some(user) = current_user(&state, &headers).await? else {

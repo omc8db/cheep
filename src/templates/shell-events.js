@@ -83,13 +83,6 @@ function updateJumpToLatest(layout=currentLayout()){
   button.hidden=layout.dataset.atLatest==='true'&&pane.scrollHeight-pane.scrollTop-pane.clientHeight<36;
 }
 
-function scrollToLatest(layout=currentLayout()){
-  const pane=layout?.querySelector('#messages');
-  if(!pane||layout.dataset.atLatest!=='true')return;
-  pane.scrollTop=pane.scrollHeight;
-  requestAnimationFrame(()=>{pane.scrollTop=pane.scrollHeight;});
-}
-
 function scrollStorageKey(layout){
   return `cheep:thread:${layout.dataset.threadId}:message`;
 }
@@ -251,20 +244,32 @@ document.addEventListener('htmx:sseOpen',event=>{
 });
 document.addEventListener('htmx:sseMessage',event=>{
   if(event.detail?.type!=='thread-activity')return;
-  const [threadId,authorId]=event.detail.data.split(':').map(Number);
+  const {threadId,authorId,unread,unreadCount,muted,tagged}=JSON.parse(event.detail.data);
   const layout=currentLayout();
   if(!layout||authorId===Number(layout.dataset.userId)||threadId===Number(layout.dataset.threadId))return;
   const row=layout.querySelector(`[data-thread-id="${threadId}"]`);
-  if(!row||row.classList.contains('muted'))return;
-  row.classList.add('unread');
+  if(!row)return;
+  row.classList.toggle('unread',unread);
+  let pip=row.querySelector('.tag-pip');
+  if(tagged&&!pip){
+    pip=document.createElement('span');
+    pip.className='tag-pip';
+    pip.title='Tagged';
+    row.querySelector('a').prepend(pip);
+  }else if(!tagged&&pip)pip.remove();
   let badge=row.querySelector('.unread-badge');
-  if(!badge){
+  if(unread&&!muted&&unreadCount>0&&!badge){
     badge=document.createElement('span');
     badge.className='unread-badge';
     row.querySelector('a').append(badge);
   }
-  badge.textContent=String(Number(badge.textContent||0)+1);
-  badge.setAttribute('aria-label',`${badge.textContent} unread messages`);
+  if(badge){
+    if(!unread||muted||!unreadCount)badge.remove();
+    else{
+      badge.textContent=String(unreadCount);
+      badge.setAttribute('aria-label',`${unreadCount} unread messages`);
+    }
+  }
 });
 document.addEventListener('htmx:sseClose',event=>{
   if(event.detail?.source)activeEventSources.delete(event.detail.source);
@@ -290,8 +295,8 @@ document.addEventListener('htmx:afterSwap',event=>{
   const target=event.detail?.target||event.target;
   const pane=document.getElementById('messages');
   if(target?.id==='layout'){
+    initComposer(target);
     initializeChat(target);
-    scrollToLatest(target);
   }else if(pane&&target?.id==='messages'){
     const ownMessage=target.lastElementChild?.matches?.('.message')&&Number(target.lastElementChild.dataset.authorId)===Number(currentLayout()?.dataset.userId);
     if(ownMessage||messageNearBottom){
@@ -327,9 +332,7 @@ document.addEventListener('htmx:afterSwap',event=>{
 document.addEventListener('htmx:afterSettle',()=>{
   const layout=currentLayout();
   initializeChat(layout);
-  scrollToLatest(layout);
   if(typeof decorateMentions==='function')decorateMentions(layout);
-  scrollTargetIntoView(layout);
 });
 document.addEventListener('click',async event=>{
   const button=event.target.closest('.copy-link');
@@ -349,6 +352,7 @@ window.addEventListener('beforeunload',()=>{
   for(const source of activeEventSources)source.close();
   activeEventSources.clear();
 });
+initComposer(currentLayout());
 initializeChat(currentLayout());
 if(typeof decorateMentions==='function')decorateMentions(currentLayout());
 initializeTheme();

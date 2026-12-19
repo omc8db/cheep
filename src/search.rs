@@ -184,7 +184,6 @@ pub async fn search(
         0,
     )
     .await?;
-    let emojis = db_call(&state, db::load_emojis).await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
     let users = db_call(&state, db::load_users).await?;
     let user_id = user.id;
@@ -196,7 +195,6 @@ pub async fn search(
             q: &q,
             from: &from,
             to: &to,
-            emojis: &emojis,
             custom_emojis: &custom_emojis,
             users: &users,
             threads: &threads,

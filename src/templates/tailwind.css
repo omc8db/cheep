@@ -341,7 +341,8 @@
   }
 
   .mention-user-card {
-    @apply absolute bottom-[calc(100%+0.5rem)] left-1/2 z-50 hidden -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white p-2 text-xs font-medium text-slate-700 shadow-xl;
+    @apply fixed m-0 hidden items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white p-2 text-xs font-medium text-slate-700 shadow-xl;
+    inset: auto;
   }
 
   .mention-user-card img,
@@ -353,8 +354,7 @@
     @apply bg-brand-100 font-bold text-brand-700;
   }
 
-  .mention-tag:hover .mention-user-card,
-  .mention-tag:focus .mention-user-card {
+  .mention-user-card:popover-open {
     @apply flex;
   }
 
@@ -388,7 +388,7 @@
   }
 
   #messages {
-    @apply min-h-0 flex-1 scroll-smooth overflow-y-auto px-3 py-3 sm:px-5;
+    @apply min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-5;
     overscroll-behavior: contain;
   }
 
@@ -1050,8 +1050,7 @@
 .search-filter[open] .search-filter-options,
 .reaction-popup:popover-open,
 .mention-popup:popover-open,
-.mention-tag:hover .mention-user-card,
-.mention-tag:focus .mention-user-card,
+.mention-user-card:popover-open,
 .reaction:hover .reactor-popup,
 .reaction:focus .reactor-popup {
   opacity: 1;
@@ -1065,8 +1064,7 @@
   .search-filter[open] .search-filter-options,
   .reaction-popup:popover-open,
   .mention-popup:popover-open,
-  .mention-tag:hover .mention-user-card,
-  .mention-tag:focus .mention-user-card,
+  .mention-user-card:popover-open,
   .reaction:hover .reactor-popup,
   .reaction:focus .reactor-popup {
     opacity: 0;

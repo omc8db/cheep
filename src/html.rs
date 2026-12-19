@@ -46,8 +46,11 @@ fn avatar_html(name: &str, picture: Option<&str>, class: &str) -> String {
 fn shell(title: &str, body: String) -> String {
     let scripts = format!(
         include_str!("templates/shell-scripts.html"),
-        shell_js = include_str!("templates/shell-events.js"),
-        reaction_js = include_str!("templates/reaction-picker.js")
+        htmx_version = env!("CHEEP_HTMX_VERSION"),
+        sse_version = env!("CHEEP_SSE_VERSION"),
+        composer_version = env!("CHEEP_COMPOSER_VERSION"),
+        shell_version = env!("CHEEP_SHELL_VERSION"),
+        reaction_version = env!("CHEEP_REACTION_VERSION")
     );
     format!(
         include_str!("templates/shell.html"),
@@ -500,7 +503,6 @@ pub fn render_chat(
     threads: &[Thread],
     messages: &[Message],
     target: Option<i64>,
-    emojis: &[Emoji],
     custom_emojis: &[Emoji],
     users: &[User],
     last_read: i64,
@@ -511,7 +513,6 @@ pub fn render_chat(
         threads,
         messages,
         target,
-        emojis,
         custom_emojis,
         users,
         last_read,
@@ -532,12 +533,10 @@ pub fn render_chat_layout(
     threads: &[Thread],
     messages: &[Message],
     target: Option<i64>,
-    emojis: &[Emoji],
     custom_emojis: &[Emoji],
     users: &[User],
     last_read: i64,
 ) -> String {
-    let emoji_catalog = serde_json::to_string(emojis).unwrap_or_else(|_| "[]".into());
     let user_catalog = serde_json::to_string(
         &users
             .iter()
@@ -575,10 +574,6 @@ pub fn render_chat_layout(
         })
         .collect::<String>();
     let oldest = messages.first().map(|m| m.id);
-    let composer_script = format!(
-        include_str!("templates/composer-script.html"),
-        composer_js = include_str!("templates/composer.js")
-    );
     format!(
         include_str!("templates/chat-layout.html"),
         thread_list = render_thread_list(threads, thread.id),
@@ -597,8 +592,6 @@ pub fn render_chat_layout(
         messages = message_html,
         older = older_sentinel(thread.id, oldest),
         newer = newer_sentinel(thread.id, target.and(messages.last().map(|m| m.id))),
-        composer_script = composer_script,
-        emoji_catalog = emoji_catalog,
         user_catalog = user_catalog,
         composer_picture = composer_picture
     )
@@ -809,7 +802,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
         q,
         from,
         to,
-        emojis,
         custom_emojis,
         users,
         threads,
@@ -823,7 +815,6 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
     let dir = *dir;
     let from = *from;
     let to = *to;
-    let emoji_catalog = serde_json::to_string(emojis).unwrap_or_else(|_| "[]".into());
     shell(
         "Search",
         format!(
@@ -865,8 +856,7 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             author_sort = if sort == "author" {
                 if dir == "asc" { "▲" } else { "▼" }
             } else { "" },
-            rows = render_search_rows(results, q, user, custom_emojis, 50, results.len() == 50),
-            emoji_catalog = emoji_catalog
+            rows = render_search_rows(results, q, user, custom_emojis, 50, results.len() == 50)
         ),
     )
 }
@@ -876,7 +866,6 @@ pub struct SearchRenderContext<'a> {
     pub q: &'a str,
     pub from: &'a str,
     pub to: &'a str,
-    pub emojis: &'a [Emoji],
     pub custom_emojis: &'a [Emoji],
     pub users: &'a [User],
     pub threads: &'a [Thread],

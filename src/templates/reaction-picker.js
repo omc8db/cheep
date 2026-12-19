@@ -1,7 +1,19 @@
 
-const emojiCatalog=JSON.parse(document.getElementById('emoji-catalog')?.textContent||'[]');
+let emojiCatalogPromise;
+function loadEmojiCatalog(){
+  if(!emojiCatalogPromise){
+    emojiCatalogPromise=fetch('/emoji-catalog').then(response=>{
+      if(!response.ok)throw new Error(`Emoji catalog request failed: ${response.status}`);
+      return response.json();
+    }).catch(error=>{
+      emojiCatalogPromise=null;
+      throw error;
+    });
+  }
+  return emojiCatalogPromise;
+}
 const recentReactions=JSON.parse(localStorage.getItem('cheep-reactions')||'[]');
-function renderReactionChoices(popup,filter=''){
+function renderReactionChoices(popup,emojiCatalog,filter=''){
   const options=popup.querySelector('.reaction-options');
   options.replaceChildren();
   const term=filter.toLowerCase();
@@ -22,10 +34,9 @@ function renderReactionChoices(popup,filter=''){
     options.append(button);
   }
 }
-document.addEventListener('toggle',event=>{
+document.addEventListener('toggle',async event=>{
   if(event.target.matches('.reaction-picker')&&event.target.open){
     const popup=event.target.querySelector('.reaction-popup');
-    renderReactionChoices(popup);
     popup.showPopover();
     const summary=event.target.querySelector('summary');
     const placePopup=()=>{
@@ -40,11 +51,24 @@ document.addEventListener('toggle',event=>{
       placePopup();
       popup.querySelector('input').focus();
     });
+    try{
+      const catalog=await loadEmojiCatalog();
+      if(event.target.open)renderReactionChoices(popup,catalog,popup.querySelector('input').value);
+    }catch(error){
+      console.error('Could not load emoji catalog',error);
+      popup.querySelector('.reaction-options').textContent='Could not load reactions. Close and reopen to retry.';
+    }
   }
 },true);
-document.addEventListener('input',event=>{
+document.addEventListener('input',async event=>{
   if(event.target.matches('.reaction-popup input')){
-    renderReactionChoices(event.target.closest('.reaction-popup'),event.target.value);
+    try{
+      const catalog=await loadEmojiCatalog();
+      renderReactionChoices(event.target.closest('.reaction-popup'),catalog,event.target.value);
+    }catch(error){
+      console.error('Could not load emoji catalog',error);
+      event.target.closest('.reaction-popup').querySelector('.reaction-options').textContent='Could not load reactions. Close and reopen to retry.';
+    }
   }
 });
 document.addEventListener('click',async event=>{

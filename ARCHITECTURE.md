@@ -10,6 +10,9 @@
 
 The server embeds HTMX, the HTMX SSE extension, CSS, and license text.
 HTML templates and frontend scripts live in `src/templates` and are embedded at build time.
+Versioned JavaScript and CSS assets are cached immutably. The authenticated emoji
+catalog is fetched on demand and privately cached with ETag revalidation, so
+custom emoji changes are reflected on the next page load.
 Passwords use randomly salted Argon2. Sessions and account data use SQLite.
 Login failures are limited to five per email per five minutes in memory; new
 accounts await admin approval, announced by System messages in General.
@@ -67,11 +70,14 @@ custom emoji use transparent PNG files under `reactions/`.
 | `POST` | `/messages/{id}/delete` | Delete own/admin message |
 | `POST` | `/messages/{id}/react` | Add a reaction |
 | `GET/POST` | `/reactions` | Custom emoji page/upload |
+| `GET` | `/emoji-catalog` | Authenticated, revalidated reaction catalog |
 | `GET` | `/search` | Regex or FTS5 body search with date range |
 | `GET` | `/search/results` | Live search HTML fragment |
 | `GET` | `/uploads/{path}` | Serve uploaded files |
 | `GET` | `/htmx.js` | Embedded HTMX client |
 | `GET` | `/sse.js` | Embedded HTMX SSE extension |
+| `GET` | `/composer.js`, `/shell-events.js`, `/reaction-picker.js` | Embedded UI scripts |
+| `GET` | `/style.css` | Embedded application and syntax highlighting CSS |
 | `GET` | `/licenses.txt` | Embedded third-party license text |
 | `GET` | `/favicon.ico` | Redirect to the license text |
 

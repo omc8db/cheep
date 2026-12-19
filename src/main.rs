@@ -31,6 +31,9 @@ use tokio::{net::TcpListener, sync::broadcast};
 const HTMX_JS: &str = include_str!("../static/htmx.min.js");
 const SSE_JS: &str = include_str!("../static/sse.js");
 const CSS: &str = include_str!("templates/style.css");
+const COMPOSER_JS: &str = include_str!("templates/composer.js");
+const SHELL_JS: &str = include_str!("templates/shell-events.js");
+const REACTION_JS: &str = include_str!("templates/reaction-picker.js");
 const THIRD_PARTY_LICENSES: &str = include_str!("../static/THIRD_PARTY_LICENSES.txt");
 
 type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
@@ -128,24 +131,37 @@ where
     .map_err(AppError::task)?
 }
 
-async fn htmx_js() -> impl IntoResponse {
+fn javascript(content: &'static str) -> impl IntoResponse {
     (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        HTMX_JS,
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+        ],
+        content,
     )
 }
 
+async fn htmx_js() -> impl IntoResponse {
+    javascript(HTMX_JS)
+}
+
 async fn sse_js() -> impl IntoResponse {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        SSE_JS,
-    )
+    javascript(SSE_JS)
+}
+
+async fn composer_js() -> impl IntoResponse {
+    javascript(COMPOSER_JS)
+}
+
+async fn shell_js() -> impl IntoResponse {
+    javascript(SHELL_JS)
+}
+
+async fn reaction_js() -> impl IntoResponse {
+    javascript(REACTION_JS)
 }
 
 async fn style_css() -> impl IntoResponse {
@@ -192,7 +208,13 @@ async fn verification_gate(
     let path = request.uri().path();
     if matches!(
         path,
-        "/" | "/logout" | "/htmx.js" | "/sse.js" | "/style.css"
+        "/" | "/logout"
+            | "/htmx.js"
+            | "/sse.js"
+            | "/style.css"
+            | "/composer.js"
+            | "/shell-events.js"
+            | "/reaction-picker.js"
     ) {
         return next.run(request).await;
     }
@@ -268,6 +290,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/users/{id}/kick", post(admin::kick))
         .route("/users/{id}/role", post(admin::set_role))
         .route("/reactions", get(reactions::page).post(reactions::upload))
+        .route("/emoji-catalog", get(reactions::catalog))
         .route("/reactions/{id}/delete", post(reactions::delete))
         .route("/threads", post(chat::create_thread))
         .route("/threads/{id}", get(chat::thread_page))
@@ -290,6 +313,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/search/results", get(search::search_results))
         .route("/htmx.js", get(htmx_js))
         .route("/sse.js", get(sse_js))
+        .route("/composer.js", get(composer_js))
+        .route("/shell-events.js", get(shell_js))
+        .route("/reaction-picker.js", get(reaction_js))
         .route("/style.css", get(style_css))
         .route("/licenses.txt", get(licenses))
         .route("/favicon.ico", get(favicon))

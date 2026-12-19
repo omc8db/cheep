@@ -1,8 +1,10 @@
 
 function initComposer(root){
+  if(!root||root.dataset.composerInitialized)return;
   const composer=root?.querySelector('.composer textarea');
   const fileInput=root?.querySelector('.composer input[type=file]');
   if(!composer||!fileInput)return;
+  root.dataset.composerInitialized='true';
   const preview=root.querySelector('.attachment-preview');
   let selectedFiles=[];
   const userCatalog=JSON.parse(root.querySelector('#user-catalog')?.textContent||'[]');
@@ -167,6 +169,7 @@ function decorateMentions(root){
   const renderCard=(container,user)=>{
     const card=document.createElement('span');
     card.className='mention-user-card';
+    card.setAttribute('popover','manual');
     if(user.picture){
       const image=document.createElement('img');
       image.src=user.picture;
@@ -182,6 +185,20 @@ function decorateMentions(root){
     name.textContent=`${user.name} (@${user.username})`;
     card.append(name);
     container.append(card);
+    const show=()=>{
+      if(!card.matches(':popover-open'))card.showPopover();
+      const anchor=container.getBoundingClientRect();
+      const bounds=card.getBoundingClientRect();
+      card.style.left=Math.max(8,Math.min(anchor.left+(anchor.width-bounds.width)/2,innerWidth-bounds.width-8))+'px';
+      card.style.top=(anchor.top>=bounds.height+8?anchor.top-bounds.height-8:anchor.bottom+8)+'px';
+    };
+    const hide=()=>{
+      if(card.matches(':popover-open'))card.hidePopover();
+    };
+    container.addEventListener('pointerenter',show);
+    container.addEventListener('pointerleave',()=>{if(document.activeElement!==container)hide();});
+    container.addEventListener('focus',show);
+    container.addEventListener('blur',()=>{if(!container.matches(':hover'))hide();});
   };
   root.querySelectorAll?.('.body .tagged-mention').forEach(element=>{
     if(element.dataset.user)return;

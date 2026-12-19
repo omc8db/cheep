@@ -157,7 +157,6 @@ pub async fn thread_page(
         db::last_seen_message_id(db, user.id, thread_id)
     })
     .await?;
-    let emojis = db_call(&state, db::load_emojis).await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
     let users = db_call(&state, db::load_users).await?;
     if let Some(latest) = messages.last() {
@@ -180,7 +179,6 @@ pub async fn thread_page(
             &threads,
             &messages,
             query_message,
-            &emojis,
             &custom_emojis,
             &users,
             last_read,
@@ -192,7 +190,6 @@ pub async fn thread_page(
             &threads,
             &messages,
             query_message,
-            &emojis,
             &custom_emojis,
             &users,
             last_read,
@@ -634,11 +631,35 @@ pub async fn events(
                     crate::ThreadUpdate::Activity {
                         thread_id: updated_thread,
                         author_id,
-                    } => Some(Ok::<Event, Infallible>(
-                        Event::default()
-                            .event("thread-activity")
-                            .data(format!("{updated_thread}:{author_id}")),
-                    )),
+                    } => {
+                        if updated_thread == thread_id || author_id == user.id {
+                            return None;
+                        }
+                        let thread = match db_call(&state, move |db| {
+                            db::load_thread_activity(db, user.id, updated_thread)
+                        })
+                        .await
+                        {
+                            Ok(thread) => thread?,
+                            Err(error) => {
+                                eprintln!("could not load thread activity: {}", error.message);
+                                return None;
+                            }
+                        };
+                        Some(Ok::<Event, Infallible>(
+                            Event::default().event("thread-activity").data(
+                                serde_json::json!({
+                                    "threadId": updated_thread,
+                                    "authorId": author_id,
+                                    "unread": thread.unread,
+                                    "unreadCount": thread.unread_count,
+                                    "muted": thread.muted,
+                                    "tagged": thread.tagged
+                                })
+                                .to_string(),
+                            ),
+                        ))
+                    }
                 }
             }
         })

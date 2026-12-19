@@ -222,7 +222,7 @@ pub fn open_database(
         CREATE TABLE IF NOT EXISTS last_seen (
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-            message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+            message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
             tagged INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (user_id, thread_id)
         );
@@ -260,6 +260,26 @@ pub fn open_database(
         VALUES (1, 'General', NULL);
         ",
     )?;
+
+    let message_id_required: bool = db.query_row(
+        "SELECT \"notnull\" FROM pragma_table_info('last_seen') WHERE name = 'message_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    if message_id_required {
+        db.execute_batch(
+            "CREATE TABLE last_seen_nullable (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+                tagged INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, thread_id)
+            );
+            INSERT INTO last_seen_nullable SELECT user_id, thread_id, message_id, tagged FROM last_seen;
+            DROP TABLE last_seen;
+            ALTER TABLE last_seen_nullable RENAME TO last_seen;",
+        )?;
+    }
 
     seed_standard_emojis(&db)?;
 
@@ -440,6 +460,24 @@ pub fn delete_session(db: &Connection, session_id: &str) -> rusqlite::Result<()>
 }
 
 pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Thread>> {
+    load_threads_filtered(db, user_id, None)
+}
+
+pub fn load_thread_activity(
+    db: &Connection,
+    user_id: i64,
+    thread_id: i64,
+) -> rusqlite::Result<Option<Thread>> {
+    Ok(load_threads_filtered(db, user_id, Some(thread_id))?
+        .into_iter()
+        .next())
+}
+
+fn load_threads_filtered(
+    db: &Connection,
+    user_id: i64,
+    thread_id: Option<i64>,
+) -> rusqlite::Result<Vec<Thread>> {
     let mut statement = db.prepare(
         "SELECT threads.id, threads.name, threads.parent_id,
                 EXISTS(
@@ -484,9 +522,10 @@ pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Threa
                 threads.archived,
                 COALESCE(threads.last_message_id, 0)
          FROM threads
+         WHERE (?2 IS NULL OR threads.id = ?2)
          ORDER BY threads.id",
     )?;
-    let rows = statement.query_map([user_id], |row| {
+    let rows = statement.query_map(params![user_id, thread_id], |row| {
         Ok(Thread {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -959,11 +998,10 @@ pub fn insert_message(
         if content.contains(&format!("@{}", username.to_lowercase())) {
             db.execute(
                 "INSERT INTO last_seen (user_id, thread_id, message_id, tagged)
-                 VALUES (?1, ?2, ?3, 1)
+                 VALUES (?1, ?2, NULL, 1)
                  ON CONFLICT(user_id, thread_id)
-                 DO UPDATE SET message_id = MAX(message_id, excluded.message_id),
-                               tagged = 1",
-                params![user_id, thread_id, id],
+                 DO UPDATE SET tagged = 1",
+                params![user_id, thread_id],
             )?;
         }
     }
@@ -1061,7 +1099,7 @@ pub fn mark_seen(
         "INSERT INTO last_seen (user_id, thread_id, message_id, tagged)
          VALUES (?1, ?2, ?3, 0)
          ON CONFLICT(user_id, thread_id)
-         DO UPDATE SET message_id = MAX(message_id, excluded.message_id),
+         DO UPDATE SET message_id = MAX(COALESCE(message_id, 0), excluded.message_id),
                        tagged = 0",
         params![user_id, thread_id, message_id],
     )?;
@@ -1090,7 +1128,7 @@ pub fn mark_all_seen(db: &Connection, user_id: i64) -> rusqlite::Result<()> {
          FROM threads
          WHERE threads.last_message_id IS NOT NULL
          ON CONFLICT(user_id, thread_id)
-         DO UPDATE SET message_id = MAX(message_id, excluded.message_id),
+         DO UPDATE SET message_id = MAX(COALESCE(message_id, 0), excluded.message_id),
                        tagged = 0",
         [user_id],
     )?;
@@ -1489,6 +1527,90 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mentions_preserve_unread_position_and_mark_thread_tagged() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-mention-state-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let (other, _) = create_user(&db, "Other", "other", "other@example.test", "hash").unwrap();
+        let thread = create_thread(&db, "Mentions", None).unwrap();
+        let first = insert_message(&db, thread, other, "first").unwrap();
+        mark_seen(&db, user.id, thread, first).unwrap();
+        insert_message(&db, thread, other, "hello @admin").unwrap();
+        insert_message(&db, thread, other, "again @admin").unwrap();
+        let state = load_threads(&db, user.id)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == thread)
+            .unwrap();
+        assert!(state.tagged);
+        assert!(state.unread);
+        assert_eq!(state.unread_count, 2);
+        let activity = load_thread_activity(&db, user.id, thread).unwrap().unwrap();
+        assert!(activity.tagged);
+        assert_eq!(activity.unread_count, 2);
+        assert_eq!(last_seen_message_id(&db, user.id, thread).unwrap(), first);
+        let new_thread = create_thread(&db, "First mention", None).unwrap();
+        insert_message(&db, new_thread, other, "@admin").unwrap();
+        let state = load_threads(&db, user.id)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.id == new_thread)
+            .unwrap();
+        assert!(state.tagged);
+        assert_eq!(state.unread_count, 1);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn existing_last_seen_rows_survive_nullable_migration() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-mention-migration-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let message = insert_message(&db, 1, user.id, "existing").unwrap();
+        mark_seen(&db, user.id, 1, message).unwrap();
+        db.execute_batch(
+            "CREATE TABLE last_seen_old (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                tagged INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, thread_id)
+            );
+            INSERT INTO last_seen_old SELECT * FROM last_seen;
+            DROP TABLE last_seen;
+            ALTER TABLE last_seen_old RENAME TO last_seen;",
+        )
+        .unwrap();
+        drop(db);
+        let db = open_database(&path, None).unwrap();
+        assert_eq!(last_seen_message_id(&db, user.id, 1).unwrap(), message);
+        let thread = create_thread(&db, "New", None).unwrap();
+        let mention = insert_message(&db, thread, user.id, "@admin").unwrap();
+        assert_eq!(last_seen_message_id(&db, user.id, thread).unwrap(), 0);
+        mark_seen(&db, user.id, thread, mention).unwrap();
+        assert_eq!(last_seen_message_id(&db, user.id, thread).unwrap(), mention);
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn archiving_a_thread_archives_descendants_and_unread_counts_messages() {
