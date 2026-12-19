@@ -3,7 +3,7 @@ use axum::{
     http::HeaderMap,
     response::{Html, IntoResponse, Redirect, Response},
 };
-use chrono::{Datelike, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, Months, NaiveDate, Utc};
 use regex::RegexBuilder;
 use rusqlite::params;
 use serde::Deserialize;
@@ -52,27 +52,45 @@ fn resolve_range(
     from: Option<&str>,
     to: Option<&str>,
 ) -> Result<(String, String), AppError> {
-    let today = Utc::now().date_naive();
-    let (from, to) = match preset {
-        "today" => (today, today),
-        "week" => (
-            today - Duration::days(today.weekday().num_days_from_monday() as i64),
-            today,
+    resolve_range_at(preset, from, to, Utc::now())
+}
+
+fn resolve_range_at(
+    preset: &str,
+    from: Option<&str>,
+    to: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<(String, String), AppError> {
+    let timestamp = |date: DateTime<Utc>| date.format("%Y-%m-%d %H:%M:%S").to_string();
+    let end = timestamp(now + Duration::seconds(1));
+    let start = match preset {
+        "today" => timestamp(now - Duration::hours(24)),
+        "week" => timestamp(now - Duration::weeks(1)),
+        "month" => timestamp(
+            now.checked_sub_months(Months::new(1))
+                .ok_or_else(|| AppError::bad_request("invalid date range"))?,
         ),
-        "month" => (today.with_day(1).unwrap_or(today), today),
-        "year" => (today.with_ordinal(1).unwrap_or(today), today),
-        "all" => (NaiveDate::from_ymd_opt(1970, 1, 1).unwrap_or(today), today),
-        "custom" => (
-            parse_date(from.ok_or_else(|| AppError::bad_request("missing start date"))?)?,
-            parse_date(to.ok_or_else(|| AppError::bad_request("missing end date"))?)?,
+        "year" => timestamp(
+            now.checked_sub_months(Months::new(12))
+                .ok_or_else(|| AppError::bad_request("invalid date range"))?,
         ),
-        "30days" => (today - Duration::days(30), today),
+        "30days" => timestamp(now - Duration::days(30)),
+        "all" => return Ok(("0000-01-01".into(), "9999-12-31 23:59:59.999".into())),
+        "custom" => {
+            let start =
+                parse_date(from.ok_or_else(|| AppError::bad_request("missing start date"))?)?;
+            let end = parse_date(to.ok_or_else(|| AppError::bad_request("missing end date"))?)?;
+            if start > end {
+                return Err(AppError::bad_request("invalid date range"));
+            }
+            let next_day = end
+                .succ_opt()
+                .ok_or_else(|| AppError::bad_request("invalid date range"))?;
+            return Ok((start.to_string(), next_day.to_string()));
+        }
         _ => return Err(AppError::bad_request("invalid date preset")),
     };
-    if from > to {
-        return Err(AppError::bad_request("invalid date range"));
-    }
-    Ok((from.to_string(), to.to_string()))
+    Ok((start, end))
 }
 
 fn search_regex(
@@ -89,7 +107,7 @@ fn search_regex(
     let order = match sort {
         "thread" => "threads.name COLLATE NOCASE",
         "author" => "COALESCE(users.name, 'System') COLLATE NOCASE",
-        _ => "messages.id",
+        _ => "messages.created_at",
     };
     let direction = if descending { "DESC" } else { "ASC" };
     let mut statement = db.prepare(&format!(
@@ -125,7 +143,7 @@ fn search_regex(
          LEFT JOIN users ON users.id = messages.user_id
          WHERE messages.deleted_at IS NULL
            AND messages.created_at >= ?1
-           AND messages.created_at < date(?2, '+1 day')
+           AND messages.created_at < ?2
            AND (?3 = 0 OR messages.user_id IN (SELECT value FROM json_each(?4)))
            AND (?5 = 0 OR messages.thread_id IN (SELECT value FROM json_each(?6)))
            AND regexp(?7, messages.content)
@@ -170,6 +188,11 @@ pub async fn search(
     let sort = query.sort.unwrap_or_else(|| "date".into());
     let dir = query.dir.unwrap_or_else(|| "desc".into());
     let (from, to) = resolve_range(&preset, query.from.as_deref(), query.to.as_deref())?;
+    let today = Utc::now().date_naive();
+    let custom_from = query
+        .from
+        .unwrap_or_else(|| (today - Duration::days(30)).to_string());
+    let custom_to = query.to.unwrap_or_else(|| today.to_string());
     let selected_users = parse_ids(query.user.as_deref())?;
     let selected_threads = parse_ids(query.thread.as_deref())?;
     let results = run_search(
@@ -193,8 +216,9 @@ pub async fn search(
         &html::SearchRenderContext {
             user: &user,
             q: &q,
-            from: &from,
-            to: &to,
+            from: &custom_from,
+            to: &custom_to,
+            preset: &preset,
             custom_emojis: &custom_emojis,
             users: &users,
             threads: &threads,
@@ -217,6 +241,13 @@ pub async fn search_results(
         return Ok(Redirect::to("/").into_response());
     };
     let q = query.q.unwrap_or_default();
+    let quick = headers
+        .get("hx-target")
+        .and_then(|value| value.to_str().ok())
+        == Some("quick-results");
+    if quick && q.trim().is_empty() {
+        return Ok(Html(String::new()).into_response());
+    }
     let preset = query.preset.unwrap_or_else(|| "all".into());
     let sort = query.sort.unwrap_or_else(|| "date".into());
     let dir = query.dir.unwrap_or_else(|| "desc".into());
@@ -236,10 +267,6 @@ pub async fn search_results(
     )
     .await?;
     let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
-    let quick = headers
-        .get("hx-target")
-        .and_then(|value| value.to_str().ok())
-        == Some("quick-results");
     let body = if quick {
         html::render_search_results(&results, &q, &user, &custom_emojis)
     } else {
@@ -291,4 +318,81 @@ async fn run_search(
         )
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+    use rusqlite::functions::FunctionFlags;
+
+    #[test]
+    fn rolling_ranges_use_current_time_and_calendar_months() {
+        let now = Utc.with_ymd_and_hms(2024, 3, 31, 12, 30, 0).unwrap();
+        assert_eq!(
+            resolve_range_at("today", None, None, now).unwrap(),
+            ("2024-03-30 12:30:00".into(), "2024-03-31 12:30:01".into())
+        );
+        assert_eq!(
+            resolve_range_at("week", None, None, now).unwrap().0,
+            "2024-03-24 12:30:00"
+        );
+        assert_eq!(
+            resolve_range_at("month", None, None, now).unwrap().0,
+            "2024-02-29 12:30:00"
+        );
+        assert_eq!(
+            resolve_range_at("year", None, None, now).unwrap().0,
+            "2023-03-31 12:30:00"
+        );
+    }
+
+    #[test]
+    fn custom_range_includes_the_end_date_and_rejects_invalid_ranges() {
+        let now = Utc.with_ymd_and_hms(2024, 3, 31, 12, 30, 0).unwrap();
+        assert_eq!(
+            resolve_range_at("custom", Some("2024-02-28"), Some("2024-02-29"), now).unwrap(),
+            ("2024-02-28".into(), "2024-03-01".into())
+        );
+        assert!(resolve_range_at("custom", Some("2024-03-01"), Some("2024-02-29"), now).is_err());
+        assert!(resolve_range_at("custom", None, Some("2024-02-29"), now).is_err());
+    }
+
+    #[test]
+    fn date_search_sorts_by_timestamp_and_respects_exclusive_end() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.create_scalar_function("regexp", 2, FunctionFlags::SQLITE_UTF8, |_| Ok(true))
+            .unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads (id INTEGER, name TEXT);
+             CREATE TABLE users (id INTEGER, name TEXT, picture TEXT);
+             CREATE TABLE messages (id INTEGER, thread_id INTEGER, user_id INTEGER,
+                 created_at TEXT, content TEXT, attachments TEXT, deleted_at TEXT);
+             CREATE TABLE reactions (message_id INTEGER, user_id INTEGER, emoji_id INTEGER);
+             CREATE TABLE emojis (id INTEGER, name TEXT, unicode TEXT, filename TEXT);
+             INSERT INTO threads VALUES (1, 'Birds');
+             INSERT INTO users VALUES (1, 'Wren', NULL);
+             INSERT INTO messages VALUES
+                 (1, 1, 1, '2024-03-02 12:00:00', 'later', '[]', NULL),
+                 (2, 1, 1, '2024-03-01 12:00:00', 'earlier', '[]', NULL),
+                 (3, 1, 1, '2024-03-03 00:00:00', 'outside', '[]', NULL);",
+        )
+        .unwrap();
+        let results = search_regex(
+            &db,
+            ".*",
+            "2024-03-01",
+            "2024-03-03",
+            None,
+            None,
+            "date",
+            true,
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            results.iter().map(|result| result.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+    }
 }

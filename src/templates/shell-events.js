@@ -33,21 +33,25 @@ function initializeTheme(){
 function initializeSearchFilters(){
   document.querySelectorAll('.search-filter').forEach(filter=>{
     const items=[...filter.querySelectorAll('input[data-filter]')];
-    const type=items[0]?.dataset.filter;
+    const type=filter.dataset.filterType;
     const form=filter.closest('form');
     const hidden=form?.querySelector(`input[type=hidden][name="${type}"]`);
     const selectAll=filter.querySelector('[data-select-all]');
     const search=filter.querySelector('.search-filter-search');
-    if(!items.length||!form||!hidden||!selectAll||!search)return;
-    const update=()=>{
+    const summary=filter.querySelector('summary');
+    if(!form||!hidden||!selectAll||!search||!summary)return;
+    const update=(notify=true)=>{
       const checked=items.filter(item=>item.checked);
-      selectAll.checked=checked.length===items.length;
+      selectAll.checked=hidden.value==='*'&&items.length===0||items.length>0&&checked.length===items.length;
       selectAll.indeterminate=checked.length>0&&checked.length<items.length;
       hidden.value=selectAll.checked?'*':checked.map(item=>item.value).join(',');
-      htmx.trigger(form,'searchfilterchange');
+      const label=type==='thread'?'threads':'authors';
+      summary.textContent=selectAll.checked?`All ${label}`:checked.length===0?`No ${label}`:
+        checked.length<=2?checked.map(item=>item.closest('label').querySelector('span').childNodes[0].textContent.trim()).join(', '):
+        `${checked.length} ${label}`;
+      if(notify)htmx.trigger(form,'searchfilterchange');
     };
-    selectAll.checked=items.every(item=>item.checked);
-    selectAll.indeterminate=!selectAll.checked&&items.some(item=>item.checked);
+    update(false);
     items.forEach(input=>input.addEventListener('change',event=>{
       event.stopPropagation();
       update();
@@ -57,7 +61,8 @@ function initializeSearchFilters(){
       items.forEach(input=>input.checked=selectAll.checked);
       update();
     });
-    search.addEventListener('input',()=>{
+    search.addEventListener('input',event=>{
+      event.stopPropagation();
       const term=search.value.toLocaleLowerCase();
       items.forEach(input=>{
         input.closest('label').hidden=!input.closest('label').textContent.toLocaleLowerCase().includes(term);
@@ -65,13 +70,51 @@ function initializeSearchFilters(){
     });
   });
   document.querySelectorAll('.search-sort').forEach(button=>{
+    const form=button.closest('form');
+    const updateSort=()=>{
+      const sort=form.querySelector('input[name=sort]').value;
+      const dir=form.querySelector('input[name=dir]').value;
+      form.querySelectorAll('.search-sort').forEach(candidate=>{
+        const active=candidate.dataset.sort===sort;
+        candidate.querySelector('span').textContent=active?(dir==='asc'?'▲':'▼'):'';
+        if(active)candidate.closest('th').setAttribute('aria-sort',dir==='asc'?'ascending':'descending');
+        else candidate.closest('th').removeAttribute('aria-sort');
+      });
+    };
+    updateSort();
     button.addEventListener('click',()=>{
-      const form=button.closest('form');
       const sort=form.querySelector('input[name=sort]');
       const dir=form.querySelector('input[name=dir]');
       if(sort.value===button.dataset.sort)dir.value=dir.value==='asc'?'desc':'asc';
       else{sort.value=button.dataset.sort;dir.value='asc';}
+      updateSort();
       htmx.trigger(form,'searchfilterchange');
+    });
+  });
+  const form=document.getElementById('search-controls');
+  const preset=form?.querySelector('select[name=preset]');
+  const from=form?.querySelector('input[name=from]');
+  const to=form?.querySelector('input[name=to]');
+  const updateDates=()=>{
+    const custom=preset.value==='custom';
+    form.querySelector('.search-date-controls').hidden=!custom;
+    from.disabled=!custom;
+    to.disabled=!custom;
+    from.max=to.value;
+    to.min=from.value;
+  };
+  if(preset)updateDates();
+  preset?.addEventListener('change',()=>{
+    updateDates();
+  });
+  from?.addEventListener('input',updateDates);
+  to?.addEventListener('input',updateDates);
+  document.querySelectorAll('.quick-search').forEach(quick=>{
+    quick.querySelector('input[name=q]').addEventListener('input',event=>{
+      if(!event.target.value.trim()){
+        htmx.trigger(quick,'htmx:abort');
+        document.getElementById('quick-results').replaceChildren();
+      }
     });
   });
 }
@@ -230,8 +273,13 @@ function initializeChat(layout){
   layout.classList.add('mobile-entering-thread');
   setTimeout(()=>layout.classList.remove('mobile-entering-thread'),180);
   updateJumpToLatest(layout);
-  const archived=layout.querySelector('.archived-section');
-  if(archived){
+  initializeArchived(layout);
+}
+
+function initializeArchived(root){
+  const archived=root?.querySelector('.archived-section');
+  if(archived&&!archived.dataset.initialized){
+    archived.dataset.initialized='true';
     archived.open=localStorage.getItem('cheep:archived-open')==='true';
     archived.addEventListener('toggle',()=>{
       localStorage.setItem('cheep:archived-open',String(archived.open));
@@ -276,6 +324,9 @@ document.addEventListener('htmx:sseClose',event=>{
 });
 document.addEventListener('htmx:beforeSwap',event=>{
   const target=event.detail?.target||event.target;
+  if(target?.id==='quick-results'&&event.detail.requestConfig?.parameters?.q!==document.querySelector('.quick-search input[name=q]')?.value){
+    event.detail.shouldSwap=false;
+  }
   const pane=document.getElementById('messages');
   if(target?.id==='layout'){
     for(const source of activeEventSources)source.close();
@@ -295,8 +346,10 @@ document.addEventListener('htmx:afterSwap',event=>{
   const target=event.detail?.target||event.target;
   const pane=document.getElementById('messages');
   if(target?.id==='layout'){
-    initComposer(target);
-    initializeChat(target);
+    initComposer(currentLayout());
+    initializeChat(currentLayout());
+  }else if(target?.id==='thread-list'){
+    initializeArchived(target);
   }else if(pane&&target?.id==='messages'){
     const ownMessage=target.lastElementChild?.matches?.('.message')&&Number(target.lastElementChild.dataset.authorId)===Number(currentLayout()?.dataset.userId);
     if(ownMessage||messageNearBottom){
@@ -331,7 +384,9 @@ document.addEventListener('htmx:afterSwap',event=>{
 });
 document.addEventListener('htmx:afterSettle',()=>{
   const layout=currentLayout();
+  initComposer(layout);
   initializeChat(layout);
+  initializeArchived(layout);
   if(typeof decorateMentions==='function')decorateMentions(layout);
 });
 document.addEventListener('click',async event=>{

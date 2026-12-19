@@ -527,15 +527,26 @@ pub async fn toggle_archive(
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
+#[derive(Deserialize)]
+pub struct MarkAllReadForm {
+    thread_id: i64,
+}
+
 pub async fn mark_all_read(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Form(form): Form<MarkAllReadForm>,
 ) -> Result<Response, AppError> {
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
     db_call(&state, move |db| db::mark_all_seen(db, user.id)).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    if headers.get("hx-request").is_some() {
+        let threads = db_call(&state, move |db| db::load_threads(db, user.id)).await?;
+        Ok(Html(html::render_thread_list(&threads, form.thread_id)).into_response())
+    } else {
+        Ok(Redirect::to(&format!("/threads/{}", form.thread_id)).into_response())
+    }
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,6 @@
 <div class="thread-scroll">{active}</div>
 <div class="sidebar-bottom"><details class="archived-section"><summary>Archived threads</summary>
 <div id="archived-threads" class="archived-scroll">{archived_output}</div></details>
-<form action="/threads/read" method="post" hx-post="/threads/read" hx-swap="none">
+<form action="/threads/read" method="post" hx-post="/threads/read" hx-target="#thread-list" hx-swap="innerHTML">
+<input type="hidden" name="thread_id" value="{current}">
 <button>Mark all read</button></form></div>

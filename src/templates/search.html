@@ -1,25 +1,26 @@
 <main class="app-shell">{header}<section class="panel page-panel search-page">
 <form id="search-controls" action="/search" method="get" hx-get="/search/results"
-hx-trigger="input changed delay:300ms, change changed delay:300ms, searchfilterchange" hx-target="#search-rows" hx-swap="innerHTML">
+hx-trigger="input changed delay:300ms, change changed delay:300ms, searchfilterchange" hx-target="#search-rows" hx-swap="innerHTML" hx-sync="#search-controls:replace">
 <input type="hidden" name="user" value="{selected_users}">
 <input type="hidden" name="thread" value="{selected_threads}">
 <input type="hidden" name="sort" value="{sort}">
 <input type="hidden" name="dir" value="{dir}">
 <table class="search-table">
 <thead><tr>
-<th class="search-thread-column"><button type="button" class="search-sort" data-sort="thread">Thread {thread_sort}</button>
-<details class="search-filter"><summary>Filter threads</summary><div class="search-filter-options">
+<th class="search-thread-column"><button type="button" class="search-sort" data-sort="thread">Thread <span>{thread_sort}</span></button>
+<details class="search-filter" data-filter-type="thread"><summary>All threads</summary><div class="search-filter-options">
 <input class="search-filter-search" type="search" placeholder="Filter threads" aria-label="Filter threads">
 <label><input type="checkbox" data-select-all="thread"><strong>Select all</strong></label>
 <div class="search-filter-items">{thread_options}</div></div></details></th>
-<th class="search-date-column"><button type="button" class="search-sort" data-sort="date">Date {date_sort}</button>
-<div class="search-date-controls"><input name="from" type="date" value="{from}" aria-label="From date"><input name="to" type="date" value="{to}" aria-label="To date"></div></th>
-<th class="search-message-column">Message<input name="q" type="search" value="{q}" placeholder="Regex" aria-label="Search messages"></th>
-<th class="search-author-column"><button type="button" class="search-sort" data-sort="author">Author {author_sort}</button>
-<details class="search-filter"><summary>Filter authors</summary><div class="search-filter-options">
+<th class="search-date-column"><button type="button" class="search-sort" data-sort="date">Date <span>{date_sort}</span></button>
+<select name="preset" aria-label="Date range">{preset_options}</select>
+<div class="search-date-controls" {custom_hidden}><input name="from" type="date" value="{from}" aria-label="From date" required {custom_disabled}><input name="to" type="date" value="{to}" aria-label="To date" required {custom_disabled}></div></th>
+<th class="search-author-column"><button type="button" class="search-sort" data-sort="author">Author <span>{author_sort}</span></button>
+<details class="search-filter" data-filter-type="user"><summary>All authors</summary><div class="search-filter-options">
 <input class="search-filter-search" type="search" placeholder="Filter authors" aria-label="Filter authors">
 <label><input type="checkbox" data-select-all="user"><strong>Select all</strong></label>
 <div class="search-filter-items">{user_options}</div></div></details></th>
+<th class="search-message-column">Message<input name="q" type="search" value="{q}" placeholder="Regex" aria-label="Search messages"></th>
 </tr></thead>
 <tbody id="search-rows">{rows}</tbody>
 </table></form></section></main>

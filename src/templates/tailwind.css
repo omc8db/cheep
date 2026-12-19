@@ -97,7 +97,7 @@
   }
 
   .app-header {
-    @apply grid min-h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4;
+    @apply relative grid min-h-12 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-4;
   }
 
   .brand {
@@ -121,7 +121,7 @@
   }
 
   .quick-search-wrap {
-    @apply relative w-full max-w-[44rem];
+    @apply w-full max-w-[44rem];
   }
 
   .quick-search {
@@ -133,7 +133,9 @@
   }
 
   #quick-results {
-    @apply absolute right-0 top-[calc(100%+0.5rem)] z-50 max-h-[70dvh] w-[min(38rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+    @apply absolute left-1/2 top-[calc(100%+0.5rem)] z-50 max-h-[70dvh] w-[min(38rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-xl;
+    translate: -50% 0;
+    margin-top: 0;
     animation: fade-in 0.15s ease;
   }
 
@@ -784,6 +786,8 @@
 
   .search-table {
     @apply w-full table-fixed border-collapse text-left;
+    min-width: 46rem;
+    width: max(100%, 96.154vw);
   }
 
   .search-table th {
@@ -794,20 +798,29 @@
     @apply border-b border-slate-100 p-3 align-top text-sm;
   }
 
-  .search-result-open {
-    @apply ml-2 inline-block text-xs font-semibold;
+  .search-page {
+    overflow: auto;
   }
 
-  .search-thread-column { width: 18rem; }
-  .search-date-column { width: 14rem; }
-  .search-author-column { width: 14rem; }
+  .search-thread-column,
+  .search-date-column,
+  .search-author-column { width: 16%; }
+  .search-message-column { width: max(52%, 50vw); }
 
   .search-sort {
     @apply mb-2 min-h-8 border-0 bg-transparent p-0 text-xs font-semibold shadow-none;
   }
 
   .search-date-controls {
-    @apply grid grid-cols-2 gap-1;
+    @apply mt-1 grid grid-cols-1 gap-1;
+  }
+
+  .search-date-controls[hidden] {
+    display: none;
+  }
+
+  .search-date-column select {
+    @apply min-h-10 px-2 text-xs;
   }
 
   .search-date-controls input {
@@ -824,6 +837,7 @@
 
   .search-filter summary {
     @apply flex min-h-10 cursor-pointer list-none items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-700 shadow-sm;
+    overflow-wrap: anywhere;
   }
 
   .search-filter-options {
@@ -873,11 +887,26 @@
   }
 
   .search-result {
-    @apply mb-3 rounded-xl border border-slate-200 bg-white p-3;
+    @apply relative mb-3 rounded-xl border border-slate-200 bg-white p-3;
   }
 
-  .search-result > a {
+  .search-result-thread {
     @apply mb-2 block text-xs font-semibold text-slate-500;
+  }
+
+  .search-message-cell {
+    position: relative;
+  }
+
+  .search-result-link {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+  }
+
+  .search-result-link:focus-visible {
+    outline: 2px solid #6366f1;
+    outline-offset: -2px;
   }
 
   .search-result .message {

@@ -175,7 +175,8 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
     format!(
         include_str!("templates/thread-list.html"),
         active = active,
-        archived_output = archived_output
+        archived_output = archived_output,
+        current = current
     )
 }
 
@@ -423,33 +424,7 @@ fn message_html_inner(
     } else {
         String::new()
     };
-    let attachments = message
-        .attachments
-        .iter()
-        .map(|a| {
-            let full = format!("/uploads/{}/{}", message.id, a.filename);
-            let escaped = escape_html(&full);
-            if a.content_type.starts_with("image/") {
-                let preview = a
-                    .preview_filename
-                    .as_deref()
-                    .map(|p| format!("/uploads/{}/{}", message.id, p))
-                    .unwrap_or(full);
-                format!(
-                    r#"<a class="attachment" href="{escaped}"><img src="{}" alt="{}"></a>"#,
-                    escape_html(&preview),
-                    escape_html(&a.original_name)
-                )
-            } else if a.content_type.starts_with("video/") {
-                format!(r#"<video class="attachment" controls src="{escaped}"></video>"#)
-            } else {
-                format!(
-                    r#"<a class="attachment" href="{escaped}">{}</a>"#,
-                    escape_html(&a.original_name)
-                )
-            }
-        })
-        .collect::<String>();
+    let attachments = message_attachments(message);
     format!(
         include_str!("templates/message.html"),
         target_class = if target { "target" } else { "" },
@@ -479,6 +454,36 @@ fn message_html_inner(
         attachments = attachments,
         reactions = reaction_html(message)
     )
+}
+
+fn message_attachments(message: &Message) -> String {
+    message
+        .attachments
+        .iter()
+        .map(|a| {
+            let full = format!("/uploads/{}/{}", message.id, a.filename);
+            let escaped = escape_html(&full);
+            if a.content_type.starts_with("image/") {
+                let preview = a
+                    .preview_filename
+                    .as_deref()
+                    .map(|p| format!("/uploads/{}/{}", message.id, p))
+                    .unwrap_or(full);
+                format!(
+                    r#"<a class="attachment" href="{escaped}"><img src="{}" alt="{}"></a>"#,
+                    escape_html(&preview),
+                    escape_html(&a.original_name)
+                )
+            } else if a.content_type.starts_with("video/") {
+                format!(r#"<video class="attachment" controls src="{escaped}"></video>"#)
+            } else {
+                format!(
+                    r#"<a class="attachment" href="{escaped}">{}</a>"#,
+                    escape_html(&a.original_name)
+                )
+            }
+        })
+        .collect()
 }
 
 fn older_sentinel(thread_id: i64, before: Option<i64>) -> String {
@@ -776,21 +781,18 @@ pub fn render_search_results(
     results
         .iter()
         .map(|result| {
-            let message = message_html_inner(
-                &result.message,
-                user,
-                custom_emojis,
-                false,
-                Some((query, "regex")),
-                false,
-            );
+            let message = &result.message;
             format!(
-                r#"<section class="search-result"><a href="/threads/{thread_id}?message={id}">{thread} · {time}</a>{message}</section>"#,
+                r#"<section class="search-result"><span class="search-result-thread">{thread}</span><article class="message"><div class="message-avatar">{picture}</div><div class="message-main"><div class="author"><strong>{author}</strong><time>{time}</time></div><div class="body">{body}</div><div inert>{attachments}<div class="reactions">{reactions}</div></div></div></article><a class="search-result-link" href="/threads/{thread_id}?message={id}" aria-label="Open message in {thread}"></a></section>"#,
                 thread_id = result.thread_id,
                 id = result.id,
                 thread = escape_html(&result.thread_name),
-                time = escape_html(&result.message.created_at),
-                message = message
+                picture = avatar_html(&message.author_name, message.author_picture.as_deref(), "message-avatar-image"),
+                author = escape_html(&message.author_name),
+                time = escape_html(&message.created_at),
+                body = markdown_to_html(&message.content, custom_emojis, Some((query, "regex")), Some(&user.username)),
+                attachments = message_attachments(message),
+                reactions = reaction_html(message)
             )
         })
         .collect()
@@ -802,6 +804,7 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
         q,
         from,
         to,
+        preset,
         custom_emojis,
         users,
         threads,
@@ -823,6 +826,20 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             q = escape_html(q),
             from = escape_html(from),
             to = escape_html(to),
+            custom_hidden = if *preset == "custom" { "" } else { "hidden" },
+            custom_disabled = if *preset == "custom" { "" } else { "disabled" },
+            preset_options = [
+                ("today", "Last 24 hours"),
+                ("week", "Last week"),
+                ("month", "Last month"),
+                ("year", "Last year"),
+                ("all", "All time"),
+                ("custom", "Custom"),
+                ("30days", "Last 30 days"),
+            ].iter().map(|(value, label)| format!(
+                r#"<option value="{value}"{}>{label}</option>"#,
+                if *preset == *value { " selected" } else { "" }
+            )).collect::<String>(),
             user_options = users
                 .iter()
                 .filter(|user| user.id != 1 && user.role != "unverified")
@@ -866,6 +883,7 @@ pub struct SearchRenderContext<'a> {
     pub q: &'a str,
     pub from: &'a str,
     pub to: &'a str,
+    pub preset: &'a str,
     pub custom_emojis: &'a [Emoji],
     pub users: &'a [User],
     pub threads: &'a [Thread],
@@ -893,7 +911,7 @@ pub fn render_search_rows(
                 Some(&user.username),
             );
             format!(
-                r#"<tr><td><a href="/threads/{thread_id}?message={id}">{thread}</a></td><td>{date}</td><td class="body">{content}<a class="search-result-open" href="/threads/{thread_id}?message={id}" aria-label="Open message">Open</a></td><td>{author}</td></tr>"#,
+                r#"<tr><td><a href="/threads/{thread_id}?message={id}">{thread}</a></td><td>{date}</td><td>{author}</td><td class="body search-message-cell">{content}<a class="search-result-link" href="/threads/{thread_id}?message={id}" aria-label="Open message in {thread}"></a></td></tr>"#,
                 thread_id = result.thread_id,
                 id = result.id,
                 thread = escape_html(&result.thread_name),
@@ -905,7 +923,7 @@ pub fn render_search_rows(
         .collect::<String>();
     if has_more {
         output.push_str(&format!(
-            r##"<tr id="search-more"><td colspan="4"><div class="search-more" hx-get="/search/results" hx-include="#search-controls" hx-vals='{{"offset":{next_offset}}}' hx-trigger="intersect once" hx-target="#search-more" hx-swap="outerHTML">Loading…</div></td></tr>"##
+            r##"<tr id="search-more"><td colspan="4"><div class="search-more" hx-get="/search/results" hx-include="#search-controls" hx-vals='{{"offset":{next_offset}}}' hx-trigger="intersect once" hx-target="#search-more" hx-swap="outerHTML" hx-sync="#search-controls:replace">Loading…</div></td></tr>"##
         ));
     }
     output
@@ -913,7 +931,7 @@ pub fn render_search_rows(
 
 #[cfg(test)]
 mod tests {
-    use super::markdown_to_html;
+    use super::*;
 
     #[test]
     fn fenced_code_blocks_are_highlighted() {
@@ -921,5 +939,41 @@ mod tests {
         assert!(rendered.contains("code-highlight"));
         assert!(rendered.contains("language-rust"));
         assert!(rendered.contains("class=\"source rust\""));
+    }
+
+    #[test]
+    fn search_results_link_the_message_without_duplicating_dates() {
+        let user = User {
+            id: 2,
+            name: "Wren".into(),
+            username: "wren".into(),
+            email: String::new(),
+            password_hash: String::new(),
+            picture: None,
+            role: "standard".into(),
+        };
+        let result = SearchResult {
+            id: 42,
+            thread_id: 7,
+            thread_name: "Birds".into(),
+            message: Message {
+                id: 42,
+                author_id: Some(2),
+                author_name: "Wren".into(),
+                author_picture: None,
+                created_at: "2024-03-31 12:30:00".into(),
+                content: "Hello birds".into(),
+                attachments: vec![],
+                reactions: vec![],
+            },
+        };
+        let quick = render_search_results(&[result.clone()], "birds", &user, &[]);
+        assert_eq!(quick.matches("2024-03-31 12:30:00").count(), 1);
+        assert!(quick.contains(r#"class="search-result-link" href="/threads/7?message=42""#));
+        assert!(!quick.contains("message-actions"));
+        let rows = render_search_rows(&[result], "birds", &user, &[], 50, false);
+        assert!(rows.contains(r#"<td>Wren</td><td class="body search-message-cell">"#));
+        assert!(rows.contains(r#"class="search-result-link" href="/threads/7?message=42""#));
+        assert!(!rows.contains("search-result-open"));
     }
 }
