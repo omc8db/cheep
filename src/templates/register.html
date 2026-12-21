@@ -1,1 +1,45 @@
-<main class="auth auth-single"><section class="panel auth-card"><div class="auth-hero"><h1>🐤 Create your account</h1><p>Join your people in cheep.</p></div>{error}<form action="/register" method="post"><label class="field"><span>Display name</span><input name="name" autocomplete="name" required maxlength="100"></label><label class="field"><span>Username</span><input name="username" autocomplete="username" required maxlength="32" pattern="[A-Za-z0-9_]+" placeholder="no spaces"></label><label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label><label class="field"><span>Confirm password</span><input name="password_confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label><button>Create account</button></form><p>Already have an account? <a href="/login">Log in</a></p></section></main>
+<main class="auth auth-single">
+  <section class="panel auth-card">
+    <div class="auth-hero">
+      <h1>🐤 {inviter} is inviting you to join {server_name}</h1>
+      <p>Create your account to join the conversation.</p>
+    </div>
+    {error}
+    <form action="/invite/{code}" method="post">
+      <label class="field"
+        ><span>Display name</span
+        ><input name="name" autocomplete="name" required maxlength="100" /></label
+      ><label class="field"
+        ><span>Username</span
+        ><input
+          name="username"
+          autocomplete="username"
+          required
+          maxlength="32"
+          pattern="[A-Za-z0-9_]+"
+          placeholder="no spaces" /></label
+      ><label class="field"
+        ><span>Email</span><input name="email" type="email" autocomplete="email" required /></label
+      ><label class="field"
+        ><span>Password</span
+        ><input
+          name="password"
+          type="password"
+          autocomplete="new-password"
+          required
+          minlength="8"
+          maxlength="128" /></label
+      ><label class="field"
+        ><span>Confirm password</span
+        ><input
+          name="password_confirm"
+          type="password"
+          autocomplete="new-password"
+          required
+          minlength="8"
+          maxlength="128" /></label
+      ><button>Join {server_name}</button>
+    </form>
+    <p>Already have an account? <a href="/login">Log in</a></p>
+  </section>
+</main>

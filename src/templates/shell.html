@@ -1,3 +1,17 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="color-scheme" content="light"><title>{} · cheep</title><script>try{{const theme=localStorage.getItem('cheep:theme');if(theme==='dark'||theme==='light')document.documentElement.dataset.theme=theme;}}catch(error){{}}</script><link rel="stylesheet" href="{CSS_URL}"></head><body>{body}
-{scripts}</body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <title>{} · cheep</title>
+    <!-- prettier-ignore -->
+    <script>
+      try{{const theme=localStorage.getItem('cheep:theme');if(theme==='dark'||theme==='light')document.documentElement.dataset.theme=theme;}}catch(error){{}}
+    </script>
+    <link rel="stylesheet" href="{CSS_URL}" />
+  </head>
+  <body>
+    {body} {scripts}
+  </body>
+</html>

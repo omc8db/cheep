@@ -1,11 +1,12 @@
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     Form,
-    extract::State,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{Html, IntoResponse, Redirect, Response},
 };
 use axum_extra::extract::Multipart;
+use qrcode::{QrCode, render::svg};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -134,9 +135,6 @@ pub async fn index(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     match current_user(&state, &headers).await? {
-        Some(user) if user.role != "admin" && user.role != "standard" => {
-            Ok(Html(html::render_waiting()).into_response())
-        }
         Some(_) => Ok(Redirect::to("/threads/1").into_response()),
         None => Ok(Html(html::render_landing()).into_response()),
     }
@@ -153,15 +151,22 @@ pub async fn login_page(
     }
 }
 
-pub async fn register_page(
+pub async fn invite_page(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Path(code): Path<String>,
 ) -> Result<Response, AppError> {
     if current_user(&state, &headers).await?.is_some() {
-        Ok(Redirect::to("/").into_response())
-    } else {
-        Ok(Html(html::render_register(None)).into_response())
+        return Ok(Redirect::to("/").into_response());
     }
+    let lookup_code = code.clone();
+    let invite = db_call(&state, move |db| db::find_active_invite(db, &lookup_code)).await?;
+    Ok(match invite {
+        Some(invite) => {
+            Html(html::render_register(&invite, &state.server_name, None)).into_response()
+        }
+        None => (StatusCode::GONE, Html(html::render_invalid_invite())).into_response(),
+    })
 }
 
 pub async fn login(
@@ -223,10 +228,20 @@ pub async fn login(
     redirect_with_cookie(&state, "/threads/1", Some(&id))
 }
 
-pub async fn register(
+pub async fn register_from_invite(
     State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
     Form(form): Form<RegisterForm>,
 ) -> Result<Response, AppError> {
+    if current_user(&state, &headers).await?.is_some() {
+        return Ok(Redirect::to("/").into_response());
+    }
+    let lookup_code = code.clone();
+    let Some(invite) = db_call(&state, move |db| db::find_active_invite(db, &lookup_code)).await?
+    else {
+        return Ok((StatusCode::GONE, Html(html::render_invalid_invite())).into_response());
+    };
     let name = form.name.trim().to_owned();
     let username = form.username.trim().to_lowercase();
     let email = form.email.trim().to_lowercase();
@@ -245,7 +260,11 @@ pub async fn register(
     {
         return Ok((
             StatusCode::BAD_REQUEST,
-            Html(html::render_register(Some("Invalid registration details"))),
+            Html(html::render_register(
+                &invite,
+                &state.server_name,
+                Some("Invalid registration details"),
+            )),
         )
             .into_response());
     }
@@ -259,9 +278,11 @@ pub async fn register(
     if existing.is_some() {
         return Ok((
             StatusCode::CONFLICT,
-            Html(html::render_register(Some(
-                "That email is already registered",
-            ))),
+            Html(html::render_register(
+                &invite,
+                &state.server_name,
+                Some("That email is already registered"),
+            )),
         )
             .into_response());
     }
@@ -273,17 +294,20 @@ pub async fn register(
     if username_exists {
         return Ok((
             StatusCode::CONFLICT,
-            Html(html::render_register(Some(
-                "That username is already taken",
-            ))),
+            Html(html::render_register(
+                &invite,
+                &state.server_name,
+                Some("That username is already taken"),
+            )),
         )
             .into_response());
     }
 
     let (user_id, message_id) = db_call(&state, move |db| {
-        db::create_user(db, &name, &username, &email, &password_hash)
+        db::register_from_invite(db, &code, &name, &username, &email, &password_hash)
     })
-    .await?;
+    .await?
+    .ok_or_else(|| AppError::bad_request("invite is no longer valid"))?;
     chat::broadcast_system_message(&state, message_id);
     let id = random_session_id();
     let session_id = id.clone();
@@ -292,6 +316,74 @@ pub async fn register(
     })
     .await?;
     redirect_with_cookie(&state, "/", Some(&id))
+}
+
+pub async fn new_invite(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    Ok(Html(html::render_invite_page(&user)).into_response())
+}
+
+pub async fn create_invite(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let code = db_call(&state, move |db| db::create_invite(db, user.id)).await?;
+    Ok(Html(html::render_invite_created(&user, &code)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct InviteQrQuery {
+    base: String,
+}
+
+pub async fn invite_qr(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(code): Path<String>,
+    Query(query): Query<InviteQrQuery>,
+) -> Result<Response, AppError> {
+    if current_user(&state, &headers).await?.is_none() {
+        return Err(AppError::unauthorized());
+    }
+    if code.len() != 32 || !code.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Err(AppError::bad_request("invalid invite"));
+    }
+    let uri: Uri = query
+        .base
+        .parse()
+        .map_err(|_| AppError::bad_request("invalid invite base URL"))?;
+    if !matches!(uri.scheme_str(), Some("http" | "https"))
+        || uri.host().is_none()
+        || !matches!(uri.path(), "" | "/")
+        || uri.query().is_some()
+    {
+        return Err(AppError::bad_request("invalid invite base URL"));
+    }
+    let url = format!("{}/invite/{code}", query.base.trim_end_matches('/'));
+    let qr =
+        QrCode::new(url.as_bytes()).map_err(|_| AppError::internal("could not create QR code"))?;
+    let svg = qr
+        .render::<svg::Color>()
+        .min_dimensions(240, 240)
+        .dark_color(svg::Color("#0f172a"))
+        .light_color(svg::Color("#ffffff"))
+        .build();
+    Ok((
+        [
+            (header::CONTENT_TYPE, "image/svg+xml"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        svg,
+    )
+        .into_response())
 }
 
 pub async fn logout(

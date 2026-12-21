@@ -1,1 +1,24 @@
-<main class="auth auth-single"><section class="panel auth-card"><div class="auth-hero"><h1>🐤 Welcome back</h1><p>Log in to continue the conversation.</p></div>{error}<form action="/login" method="post"><label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label><button>Log in</button></form><p>New here? <a href="/register">Create an account</a></p></section></main>
+<main class="auth auth-single">
+  <section class="panel auth-card">
+    <div class="auth-hero">
+      <h1>🐤 Welcome back</h1>
+      <p>Log in to continue the conversation.</p>
+    </div>
+    {error}
+    <form action="/login" method="post">
+      <label class="field"
+        ><span>Email</span
+        ><input
+          name="email"
+          type="email"
+          autocomplete="email"
+          required
+          placeholder="you@example.com" /></label
+      ><label class="field"
+        ><span>Password</span
+        ><input name="password" type="password" autocomplete="current-password" required /></label
+      ><button>Log in</button>
+    </form>
+    <p>New here? Ask a member for an invite link.</p>
+  </section>
+</main>

@@ -1,3 +1,27 @@
-<main class="auth"><div class="auth-hero"><h1>🐤 cheep</h1></div><div class="auth-grid">
-<section class="panel auth-card"><h2>Log in</h2><form action="/login" method="post"><label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required placeholder="Your password"></label><button>Log in</button></form></section>
-<section class="panel auth-card"><h2>Create an account</h2><form action="/register" method="post"><label class="field"><span>Display name</span><input name="name" autocomplete="name" required maxlength="100" placeholder="How people know you"></label><label class="field"><span>Username</span><input name="username" autocomplete="username" required maxlength="32" pattern="[A-Za-z0-9_]+" placeholder="no spaces"></label><label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" required placeholder="you@example.com"></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" placeholder="At least 8 characters"></label><label class="field"><span>Confirm password</span><input name="password_confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label><button>Create account</button></form></section></div></main>
+<main class="auth auth-single">
+  <section class="panel auth-card">
+    <div class="auth-hero">
+      <h1>🐤 cheep</h1>
+      <p>Log in to your server. New members need an invite link from someone already here.</p>
+    </div>
+    <form action="/login" method="post">
+      <label class="field"
+        ><span>Email</span
+        ><input
+          name="email"
+          type="email"
+          autocomplete="email"
+          required
+          placeholder="you@example.com" /></label
+      ><label class="field"
+        ><span>Password</span
+        ><input
+          name="password"
+          type="password"
+          autocomplete="current-password"
+          required
+          placeholder="Your password" /></label
+      ><button>Log in</button>
+    </form>
+  </section>
+</main>

@@ -108,6 +108,12 @@ pub struct BootstrapAdmin {
     pub password: String,
 }
 
+#[derive(Clone)]
+pub struct Invite {
+    pub code: String,
+    pub inviter_name: String,
+}
+
 pub fn open_database(
     path: &Path,
     admin: Option<&BootstrapAdmin>,
@@ -193,6 +199,15 @@ pub fn open_database(
             expires_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS invites (
+            code TEXT PRIMARY KEY,
+            created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at TEXT NOT NULL,
+            used_at TEXT,
+            used_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+        );
+
         CREATE TABLE IF NOT EXISTS threads (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
@@ -256,6 +271,7 @@ pub fn open_database(
 
         INSERT OR IGNORE INTO users (id, name, username, email, password_hash, role)
         VALUES (1, 'System', 'system', 'system@localhost', '!', 'system');
+        UPDATE users SET role = 'standard' WHERE role = 'unverified';
         INSERT OR IGNORE INTO threads (id, name, parent_id)
         VALUES (1, 'General', NULL);
         ",
@@ -356,26 +372,78 @@ pub fn username_taken(
     )
 }
 
-pub fn create_user(
+pub fn create_invite(db: &Connection, user_id: i64) -> rusqlite::Result<String> {
+    let code = format!("{:032x}", rand::random::<u128>());
+    db.execute(
+        "INSERT INTO invites (code, created_by, expires_at)
+         SELECT ?1, id, datetime('now', '+7 days')
+         FROM users
+         WHERE id = ?2 AND deleted_at IS NULL AND role IN ('admin', 'standard')",
+        params![code, user_id],
+    )?;
+    Ok(code)
+}
+
+pub fn find_active_invite(db: &Connection, code: &str) -> rusqlite::Result<Option<Invite>> {
+    db.query_row(
+        "SELECT invites.code, users.name
+         FROM invites
+         JOIN users ON users.id = invites.created_by
+         WHERE invites.code = ?1
+           AND invites.used_at IS NULL
+           AND invites.expires_at > datetime('now')
+           AND users.deleted_at IS NULL
+           AND users.role IN ('admin', 'standard')",
+        [code],
+        |row| {
+            Ok(Invite {
+                code: row.get(0)?,
+                inviter_name: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn register_from_invite(
     db: &Connection,
+    code: &str,
     name: &str,
     username: &str,
     email: &str,
     password_hash: &str,
-) -> rusqlite::Result<(i64, i64)> {
+) -> rusqlite::Result<Option<(i64, i64)>> {
     let tx = db.unchecked_transaction()?;
+    let valid = db.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM invites
+            JOIN users ON users.id = invites.created_by
+            WHERE invites.code = ?1
+              AND invites.used_at IS NULL
+              AND invites.expires_at > datetime('now')
+              AND users.deleted_at IS NULL
+              AND users.role IN ('admin', 'standard')
+        )",
+        [code],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !valid {
+        return Ok(None);
+    }
     db.execute(
         "INSERT INTO users (name, username, email, password_hash, role)
-         VALUES (?1, ?2, ?3, ?4, 'unverified')",
+         VALUES (?1, ?2, ?3, ?4, 'standard')",
         params![name, username, email, password_hash],
     )?;
     let id = db.last_insert_rowid();
-    let message_id = insert_system_message(
-        db,
-        &format!("User {name} ({email}) requested to join the server. An admin must approve."),
+    let message_id = insert_system_message(db, &format!("{name} joined the server. Welcome!"))?;
+    db.execute(
+        "UPDATE invites SET used_at = CURRENT_TIMESTAMP, used_by = ?1
+         WHERE code = ?2 AND used_at IS NULL AND expires_at > datetime('now')",
+        params![id, code],
     )?;
     tx.commit()?;
-    Ok((id, message_id))
+    Ok(Some((id, message_id)))
 }
 
 fn insert_system_message(db: &Connection, content: &str) -> rusqlite::Result<i64> {
@@ -1233,9 +1301,9 @@ pub fn set_user_role(
     admin_id: i64,
     target_id: i64,
     role: &str,
-) -> rusqlite::Result<Option<Option<i64>>> {
+) -> rusqlite::Result<bool> {
     if role != "standard" && role != "admin" {
-        return Ok(None);
+        return Ok(false);
     }
     let admin = db.query_row(
         "SELECT role = 'admin' FROM users WHERE id = ?1",
@@ -1243,40 +1311,12 @@ pub fn set_user_role(
         |row| row.get::<_, bool>(0),
     )?;
     if !admin || admin_id == target_id {
-        return Ok(None);
+        return Ok(false);
     }
-    let tx = db.unchecked_transaction()?;
-    let target: Option<(String, String)> = db
-        .query_row(
-            "SELECT name, role FROM users WHERE id = ?1",
-            [target_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((target_name, old_role)) = target else {
-        return Ok(None);
-    };
-    if old_role == "unverified" && role != "standard" {
-        return Ok(None);
-    }
-    db.execute(
+    Ok(db.execute(
         "UPDATE users SET role = ?1 WHERE id = ?2",
         params![role, target_id],
-    )?;
-    let message_id = if old_role == "unverified" {
-        let admin_name: String =
-            db.query_row("SELECT name FROM users WHERE id = ?1", [admin_id], |row| {
-                row.get(0)
-            })?;
-        Some(insert_system_message(
-            db,
-            &format!("Admin {admin_name} approved {target_name}. Welcome!"),
-        )?)
-    } else {
-        None
-    };
-    tx.commit()?;
-    Ok(Some(message_id))
+    )? == 1)
 }
 
 pub fn load_emojis(db: &Connection) -> rusqlite::Result<Vec<Emoji>> {
@@ -1528,6 +1568,16 @@ pub fn seed_test_database(db: &Connection) -> rusqlite::Result<()> {
 mod tests {
     use super::*;
 
+    fn create_test_user(db: &Connection, name: &str, username: &str, email: &str) -> i64 {
+        db.execute(
+            "INSERT INTO users (name, username, email, password_hash, role)
+             VALUES (?1, ?2, ?3, 'hash', 'standard')",
+            params![name, username, email],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    }
+
     #[test]
     fn mentions_preserve_unread_position_and_mark_thread_tagged() {
         let path = std::env::temp_dir().join(format!(
@@ -1541,7 +1591,7 @@ mod tests {
         };
         let db = open_database(&path, Some(&admin)).unwrap();
         let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
-        let (other, _) = create_user(&db, "Other", "other", "other@example.test", "hash").unwrap();
+        let other = create_test_user(&db, "Other", "other", "other@example.test");
         let thread = create_thread(&db, "Mentions", None).unwrap();
         let first = insert_message(&db, thread, other, "first").unwrap();
         mark_seen(&db, user.id, thread, first).unwrap();
@@ -1625,8 +1675,7 @@ mod tests {
         };
         let db = open_database(&path, Some(&admin)).unwrap();
         let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
-        let (other_id, _) =
-            create_user(&db, "Other", "other", "other@example.test", "hash").unwrap();
+        let other_id = create_test_user(&db, "Other", "other", "other@example.test");
         let child = create_thread(&db, "Child", Some(1)).unwrap();
         let grandchild = create_thread(&db, "Grandchild", Some(child)).unwrap();
         let first = insert_message(&db, child, other_id, "one").unwrap();
@@ -1705,8 +1754,7 @@ mod tests {
         };
         let db = open_database(&path, Some(&admin)).unwrap();
         let owner = find_user_by_email(&db, &admin.email).unwrap().unwrap();
-        let (user_id, _) =
-            create_user(&db, "Deleted", "deleted", "deleted@example.test", "hash").unwrap();
+        let user_id = create_test_user(&db, "Deleted", "deleted", "deleted@example.test");
         let message_id = insert_message(&db, 1, owner.id, "temporary").unwrap();
         assert!(delete_message_for_user(&db, message_id, owner.id, false).unwrap());
         assert!(load_message(&db, owner.id, message_id).unwrap().is_none());

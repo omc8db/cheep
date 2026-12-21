@@ -1,3 +1,24 @@
-<main class="app-shell">{header}<section class="panel page-panel settings-panel"><section class="settings-section"><h2>Upload a custom reaction</h2>
-<form action="/reactions" method="post" enctype="multipart/form-data"><label class="field"><span>Shortcode</span><input name="name" required maxlength="100" placeholder="celebrate"></label><label class="field"><span>Image</span><input name="file" type="file" accept="image/*" required></label><button>Upload reaction</button></form></section>
-<section class="settings-section"><h2>Custom reactions</h2><div class="custom-emoji-grid">{custom_grid}</div></section><section class="settings-section"><h2>Popular this month</h2><div class="leaderboard">{board}</div></section></section></main>
+<main class="app-shell">
+  {header}
+  <section class="panel page-panel settings-panel">
+    <section class="settings-section">
+      <h2>Upload a custom reaction</h2>
+      <form action="/reactions" method="post" enctype="multipart/form-data">
+        <label class="field"
+          ><span>Shortcode</span
+          ><input name="name" required maxlength="100" placeholder="celebrate" /></label
+        ><label class="field"
+          ><span>Image</span><input name="file" type="file" accept="image/*" required /></label
+        ><button>Upload reaction</button>
+      </form>
+    </section>
+    <section class="settings-section">
+      <h2>Custom reactions</h2>
+      <div class="custom-emoji-grid">{custom_grid}</div>
+    </section>
+    <section class="settings-section">
+      <h2>Popular this month</h2>
+      <div class="leaderboard">{board}</div>
+    </section>
+  </section>
+</main>

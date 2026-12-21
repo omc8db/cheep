@@ -1,5 +1,21 @@
-<div class="quick-search-wrap"><form class="quick-search" action="/search" method="get" hx-get="/search/results"
-hx-trigger="input changed delay:300ms, change changed delay:300ms" hx-target="#quick-results" hx-sync="closest form:replace">
-<input name="q" type="search" placeholder="Search messages" aria-label="Search messages" autocomplete="off">
-<input type="hidden" name="preset" value="30days">
-</form><div id="quick-results" class="search-results"></div></div>
+<div class="quick-search-wrap">
+  <form
+    class="quick-search"
+    action="/search"
+    method="get"
+    hx-get="/search/results"
+    hx-trigger="input changed delay:300ms, change changed delay:300ms"
+    hx-target="#quick-results"
+    hx-sync="closest form:replace"
+  >
+    <input
+      name="q"
+      type="search"
+      placeholder="Search messages"
+      aria-label="Search messages"
+      autocomplete="off"
+    />
+    <input type="hidden" name="preset" value="30days" />
+  </form>
+  <div id="quick-results" class="search-results"></div>
+</div>

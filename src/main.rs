@@ -46,6 +46,7 @@ pub struct AppState {
     upload_dir: PathBuf,
     max_upload_bytes: usize,
     secure_cookies: bool,
+    server_name: String,
     login_attempts: Arc<Mutex<LoginAttempts>>,
     dummy_password_hash: String,
 }
@@ -200,33 +201,6 @@ async fn request_logger(request: Request, next: middleware::Next) -> Response {
     response
 }
 
-async fn verification_gate(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    request: Request,
-    next: middleware::Next,
-) -> Response {
-    let path = request.uri().path();
-    if matches!(
-        path,
-        "/" | "/logout"
-            | "/htmx.js"
-            | "/sse.js"
-            | "/style.css"
-            | "/composer.js"
-            | "/shell-events.js"
-            | "/reaction-picker.js"
-    ) {
-        return next.run(request).await;
-    }
-    match auth::current_user(&state, request.headers()).await {
-        Ok(Some(user)) if user.role != "admin" && user.role != "standard" => {
-            Redirect::to("/").into_response()
-        }
-        Ok(_) => next.run(request).await,
-        Err(error) => error.into_response(),
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     let db_path = env::var_os("CHEEP_DB_PATH")
@@ -243,6 +217,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let secure_cookies = env::var("CHEEP_SECURE_COOKIES")
         .ok()
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let server_name = env::var("CHEEP_SERVER_NAME").unwrap_or_else(|_| "Cheep".into());
 
     let admin = match (
         env::var("CHEEP_ADMIN_USERNAME"),
@@ -273,6 +248,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         upload_dir: upload_dir.clone(),
         max_upload_bytes,
         secure_cookies,
+        server_name,
         login_attempts: Arc::new(Mutex::new(HashMap::new())),
         dummy_password_hash: auth::hash_password("dummy password for absent accounts")
             .map_err(|_| "could not initialize login verification")?,
@@ -281,7 +257,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let app = Router::new()
         .route("/", get(auth::index))
         .route("/login", get(auth::login_page).post(auth::login))
-        .route("/register", get(auth::register_page).post(auth::register))
+        .route("/invite/new", get(auth::new_invite))
+        .route("/invites", post(auth::create_invite))
+        .route("/invites/{code}/qr", get(auth::invite_qr))
+        .route(
+            "/invite/{code}",
+            get(auth::invite_page).post(auth::register_from_invite),
+        )
         .route("/logout", post(auth::logout))
         .route("/settings", get(auth::settings))
         .route("/settings/profile", post(auth::update_profile))
@@ -320,10 +302,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/licenses.txt", get(licenses))
         .route("/favicon.ico", get(favicon))
         .route("/uploads/{*path}", get(upload::serve))
-        .layer(middleware::from_fn_with_state(
-            state.clone(),
-            verification_gate,
-        ))
         .with_state(state)
         .layer(middleware::from_fn(request_logger));
 
@@ -339,7 +317,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bootstrap_registration_and_approval() {
+    fn bootstrap_and_invite_registration() {
         let path =
             env::temp_dir().join(format!("cheep-accounts-{}.sqlite3", rand::random::<u128>()));
         assert!(db::open_database(&path, None).is_err());
@@ -360,50 +338,60 @@ mod tests {
                 .username,
             "admin"
         );
-        let (user_id, request_id) =
-            db::create_user(&conn, "Wren", "wren", "wren@example.test", "hash").unwrap();
+        let invite = db::create_invite(&conn, owner.id).unwrap();
+        assert_eq!(
+            db::find_active_invite(&conn, &invite)
+                .unwrap()
+                .unwrap()
+                .inviter_name,
+            "Admin"
+        );
+        let (user_id, welcome_id) =
+            db::register_from_invite(&conn, &invite, "Wren", "wren", "wren@example.test", "hash")
+                .unwrap()
+                .unwrap();
         assert_eq!(
             db::find_user_by_email(&conn, "wren@example.test")
                 .unwrap()
                 .unwrap()
                 .role,
-            "unverified"
+            "standard"
         );
-        let request = db::load_message(&conn, owner.id, request_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(request.author_name, "System");
-        assert_eq!(
-            request.content,
-            "User Wren (wren@example.test) requested to join the server. An admin must approve."
-        );
+        assert!(db::find_active_invite(&conn, &invite).unwrap().is_none());
         assert!(
-            db::set_user_role(&conn, owner.id, user_id, "admin")
-                .unwrap()
-                .is_none()
-        );
-        let approval_id = db::set_user_role(&conn, owner.id, user_id, "standard")
+            db::register_from_invite(
+                &conn,
+                &invite,
+                "Second",
+                "second",
+                "second@example.test",
+                "hash",
+            )
             .unwrap()
+            .is_none()
+        );
+        let welcome = db::load_message(&conn, owner.id, welcome_id)
             .unwrap()
             .unwrap();
-        let approval = db::load_message(&conn, owner.id, approval_id)
-            .unwrap()
-            .unwrap();
-        assert_eq!(approval.author_name, "System");
-        assert_eq!(approval.content, "Admin Admin approved Wren. Welcome!");
-        assert_eq!(
-            db::set_user_role(&conn, owner.id, user_id, "admin").unwrap(),
-            Some(None)
-        );
+        assert_eq!(welcome.author_name, "System");
+        assert_eq!(welcome.content, "Wren joined the server. Welcome!");
+        assert!(db::set_user_role(&conn, owner.id, user_id, "admin").unwrap());
         drop(conn);
         let conn = db::open_database(&path, None).unwrap();
         assert_eq!(
-            db::load_message(&conn, owner.id, request_id)
+            db::load_message(&conn, owner.id, welcome_id)
                 .unwrap()
                 .unwrap()
                 .author_name,
             "System"
         );
+        let expired = db::create_invite(&conn, owner.id).unwrap();
+        conn.execute(
+            "UPDATE invites SET expires_at = datetime('now', '-1 second') WHERE code = ?1",
+            [&expired],
+        )
+        .unwrap();
+        assert!(db::find_active_invite(&conn, &expired).unwrap().is_none());
         drop(conn);
         std::fs::remove_file(path).unwrap();
     }

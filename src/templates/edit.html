@@ -1,3 +1,17 @@
-<main class="app-shell">{header}<section class="panel page-panel settings-panel"><div class="page-header"><h2>Edit message</h2></div><form class="edit-form" action="/messages/{id}" method="post"
-hx-post="/messages/{id}" hx-swap="none" hx-on::after-request="window.location.href='/threads/{thread_id}?message={id}'">
-<textarea name="message" rows="8" required maxlength="4096">{content}</textarea><button>Save changes</button></form></section></main>
+<main class="app-shell">
+  {header}
+  <section class="panel page-panel settings-panel">
+    <div class="page-header"><h2>Edit message</h2></div>
+    <form
+      class="edit-form"
+      action="/messages/{id}"
+      method="post"
+      hx-post="/messages/{id}"
+      hx-swap="none"
+      hx-on::after-request="window.location.href='/threads/{thread_id}?message={id}'"
+    >
+      <textarea name="message" rows="8" required maxlength="4096">{content}</textarea
+      ><button>Save changes</button>
+    </form>
+  </section>
+</main>

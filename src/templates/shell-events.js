@@ -119,6 +119,26 @@ function initializeSearchFilters(){
   });
 }
 
+function initializeInvite(){
+  const output=document.querySelector('.invite-output');
+  if(!output)return;
+  const code=output.dataset.inviteCode;
+  const url=new URL(`/invite/${encodeURIComponent(code)}`,location.href).href;
+  output.querySelector('.invite-url').value=url;
+  const origin=new URL('/',location.href).origin;
+  output.querySelector('.invite-qr').src=
+    `/invites/${encodeURIComponent(code)}/qr?base=${encodeURIComponent(origin)}`;
+  output.querySelector('.copy-invite').addEventListener('click',async()=>{
+    try{
+      await navigator.clipboard.writeText(url);
+      showToast('invite link copied to clipboard');
+    }catch(error){
+      console.error('Could not copy invite link',error);
+      showToast('could not copy invite link');
+    }
+  });
+}
+
 function updateJumpToLatest(layout=currentLayout()){
   const pane=layout?.querySelector('#messages');
   const button=layout?.querySelector('.jump-to-latest');
@@ -412,6 +432,7 @@ initializeChat(currentLayout());
 if(typeof decorateMentions==='function')decorateMentions(currentLayout());
 initializeTheme();
 initializeSearchFilters();
+initializeInvite();
 try{
   const pending=JSON.parse(sessionStorage.getItem('cheep:undo')||'null');
   if(pending)showUndoBanner(pending);

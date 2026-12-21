@@ -1,0 +1,14 @@
+<main class="app-shell">
+  {header}
+  <section class="panel page-panel">
+    <div class="page-header"><h2>Your invite is ready</h2></div>
+    <div class="invite-output" data-invite-code="{code}">
+      <p>Invite links are valid for 1 week and cannot be reused</p>
+      <img class="invite-qr" alt="QR code for this invite" width="240" height="240" /><label
+        class="field"
+        ><span>Invite URL</span><input class="invite-url" type="text" readonly /></label
+      ><button class="copy-invite" type="button">Copy invite URL</button
+      ><a href="/invite/new">Create another invite</a>
+    </div>
+  </section>
+</main>

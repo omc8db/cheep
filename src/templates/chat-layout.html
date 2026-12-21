@@ -1,13 +1,111 @@
-<div id="layout" class="layout" hx-ext="sse" sse-connect="/events?thread_id={id}" data-thread-id="{id}" data-thread-name="{name}" data-target-message="{target_id}" data-at-latest="{at_latest}" data-user-id="{user_id}">
-<div class="thread-activity-listener" sse-swap="thread-activity" hx-swap="none"></div>
-<aside class="sidebar" aria-label="Threads"><div class="sidebar-header"><h2 class="section-heading">Threads</h2><div class="sidebar-header-actions"><a class="sidebar-action" href="/search?q=%40{username}&preset=all" title="Mentions" aria-label="Mentions">@</a><a class="sidebar-action" href="/search?preset=all&thread={active_threads}" title="All activity" aria-label="All activity">☷</a><details class="new-thread"><summary title="Create thread" aria-label="Create thread">+</summary><form action="/threads" method="post"><label class="field"><span>New thread</span><input name="name" required maxlength="100" placeholder="Thread name"></label><button>Create thread</button></form></details><button class="mobile-thread-close" type="button" aria-label="Back to conversation">Close</button></div></div>
-<div id="thread-list" sse-swap="thread-list" hx-swap="innerHTML">{thread_list}</div>
-</aside><section class="chat" aria-label="{name} conversation"><div class="chat-header"><button class="mobile-thread-back" type="button" aria-label="Show thread list">Threads</button><h2>{name}</h2><form class="rewind-form" action="/threads/{id}" method="get" hx-get="/threads/{id}" hx-target="#layout" hx-swap="outerHTML" hx-push-url="true"><input name="date" type="date" required aria-label="Rewind to date"><button>Rewind</button></form></div>
-<div class="messages-wrap"><div id="messages" sse-swap="message" hx-swap="beforeend">{older}{messages}{newer}</div><button class="jump-to-latest" type="button" hidden hx-get="/threads/{id}?latest=1" hx-target="#layout" hx-swap="outerHTML" hx-push-url="true">Jump to latest</button></div>
-<form class="composer" action="/threads/{id}/messages" method="post" enctype="multipart/form-data"
-hx-post="/threads/{id}/messages" hx-swap="none" hx-on::after-request="clearComposer()">
-{composer_picture}
-<div class="composer-input"><textarea name="message" rows="1" maxlength="4096" placeholder="Message {name}" aria-label="Message {name}"></textarea>
-<div class="attachment-preview" aria-label="Selected attachments"></div>
-<div class="composer-controls"><label title="Attach file" aria-label="Attach file">+ Attach<input type="file" name="files" multiple></label><button title="Send message">Send</button></div></div>
-</form></section><script id="user-catalog" type="application/json">{user_catalog}</script><div class="toast-region" aria-live="polite"></div></div>
+<div
+  id="layout"
+  class="layout"
+  hx-ext="sse"
+  sse-connect="/events?thread_id={id}"
+  data-thread-id="{id}"
+  data-thread-name="{name}"
+  data-target-message="{target_id}"
+  data-at-latest="{at_latest}"
+  data-user-id="{user_id}"
+>
+  <div class="thread-activity-listener" sse-swap="thread-activity" hx-swap="none"></div>
+  <aside class="sidebar" aria-label="Threads">
+    <div class="sidebar-header">
+      <h2 class="section-heading">Threads</h2>
+      <div class="sidebar-header-actions">
+        <a
+          class="sidebar-action"
+          href="/search?q=%40{username}&preset=all"
+          title="Mentions"
+          aria-label="Mentions"
+          >@</a
+        ><a
+          class="sidebar-action"
+          href="/search?preset=all&thread={active_threads}"
+          title="All activity"
+          aria-label="All activity"
+          >☷</a
+        >
+        <details class="new-thread">
+          <summary title="Create thread" aria-label="Create thread">+</summary>
+          <form action="/threads" method="post">
+            <label class="field"
+              ><span>New thread</span
+              ><input name="name" required maxlength="100" placeholder="Thread name" /></label
+            ><button>Create thread</button>
+          </form>
+        </details>
+        <button class="mobile-thread-close" type="button" aria-label="Back to conversation">
+          Close
+        </button>
+      </div>
+    </div>
+    <div id="thread-list" sse-swap="thread-list" hx-swap="innerHTML">{thread_list}</div>
+  </aside>
+  <section class="chat" aria-label="{name} conversation">
+    <div class="chat-header">
+      <button class="mobile-thread-back" type="button" aria-label="Show thread list">
+        Threads
+      </button>
+      <h2>{name}</h2>
+      <form
+        class="rewind-form"
+        action="/threads/{id}"
+        method="get"
+        hx-get="/threads/{id}"
+        hx-target="#layout"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+      >
+        <input name="date" type="date" required aria-label="Rewind to date" /><button>
+          Rewind
+        </button>
+      </form>
+    </div>
+    <div class="messages-wrap">
+      <div id="messages" sse-swap="message" hx-swap="beforeend">{older}{messages}{newer}</div>
+      <button
+        class="jump-to-latest"
+        type="button"
+        hidden
+        hx-get="/threads/{id}?latest=1"
+        hx-target="#layout"
+        hx-swap="outerHTML"
+        hx-push-url="true"
+      >
+        Jump to latest
+      </button>
+    </div>
+    <form
+      class="composer"
+      action="/threads/{id}/messages"
+      method="post"
+      enctype="multipart/form-data"
+      hx-post="/threads/{id}/messages"
+      hx-swap="none"
+      hx-on::after-request="clearComposer()"
+    >
+      {composer_picture}
+      <div class="composer-input">
+        <textarea
+          name="message"
+          rows="1"
+          maxlength="4096"
+          placeholder="Message {name}"
+          aria-label="Message {name}"
+        ></textarea>
+        <div class="attachment-preview" aria-label="Selected attachments"></div>
+        <div class="composer-controls">
+          <label title="Attach file" aria-label="Attach file"
+            >+ Attach<input type="file" name="files" multiple /></label
+          ><button title="Send message">Send</button>
+        </div>
+      </div>
+    </form>
+  </section>
+  <script id="user-catalog" type="application/json">
+    {user_catalog}
+  </script>
+  <div class="toast-region" aria-live="polite"></div>
+</div>

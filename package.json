@@ -3,10 +3,13 @@
   "private": true,
   "scripts": {
     "build:css": "tailwindcss -i ./src/templates/tailwind.css -o ./src/templates/style.css --minify",
+    "format:templates": "prettier --write \"src/templates/*.html\" --print-width 100",
+    "format:templates:check": "prettier --check \"src/templates/*.html\" --print-width 100",
     "watch:css": "tailwindcss -i ./src/templates/tailwind.css -o ./src/templates/style.css --watch"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.17",
+    "prettier": "^3.7.4",
     "tailwindcss": "^4.1.17"
   }
 }

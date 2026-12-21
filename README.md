@@ -47,6 +47,13 @@ npm install
 npm run build:css
 ```
 
+The HTML templates can be batch-formatted and checked with:
+
+```sh
+npm run format:templates
+npm run format:templates:check
+```
+
 The release binary is `target/release/cheep`. 
 This binary is self-contained; all assets are embedded and libraries are static linked.
 You can just copy it and go.
@@ -60,13 +67,18 @@ CHEEP_ADMIN_PASSWORD='choose-a-password' ./target/release/cheep
 
 - A new database requires `CHEEP_ADMIN_USERNAME`, `CHEEP_ADMIN_EMAIL` and
   `CHEEP_ADMIN_PASSWORD` (8–128 bytes); they are not needed on subsequent starts.
-- New registrations require admin approval.
+- New accounts require a one-time invite link from an existing member. Invites
+  expire after one week and appear in the top-right account menu.
 - `CHEEP_DB_PATH` defaults to `cheep.sqlite3`.
 - `CHEEP_BIND` defaults to `0.0.0.0:3000`.
 - `CHEEP_UPLOADS_DIR` defaults to `uploads`.
 - `CHEEP_MAX_UPLOAD_BYTES` defaults to `26214400` (25 MiB).
 - `CHEEP_SECURE_COOKIES=true` adds `Secure` to session cookies.
+- `CHEEP_SERVER_NAME` defaults to `Cheep` and controls the name shown on invite
+  signup pages.
 - `CHEEP_SEED_TEST_DB=1` adds a bird-themed demo dataset.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete configuration reference.
 
 Open `http://localhost:3000`.
 

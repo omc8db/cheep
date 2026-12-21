@@ -101,11 +101,23 @@
   }
 
   .brand {
-    @apply flex items-center gap-2 text-slate-950 hover:text-slate-950;
+    @apply flex items-baseline gap-2 text-slate-950;
+  }
+
+  .brand > a {
+    @apply text-slate-950 hover:text-slate-950;
   }
 
   .brand h1 {
     @apply text-lg;
+  }
+
+  .brand-credit {
+    @apply whitespace-nowrap text-[0.6875rem] font-normal text-slate-400;
+  }
+
+  .brand-credit a {
+    @apply text-slate-500 hover:text-brand-600;
   }
 
   .header-actions {
@@ -730,6 +742,28 @@
   .page-header h2,
   .panel h2 {
     @apply text-xl;
+  }
+
+  .invite-intro,
+  .invite-output {
+    @apply mx-auto grid max-w-xl gap-4 text-sm text-slate-600;
+  }
+
+  .invite-intro form,
+  .invite-output {
+    @apply justify-items-center text-center;
+  }
+
+  .invite-output .field {
+    @apply w-full text-left;
+  }
+
+  .invite-qr {
+    @apply rounded-xl border border-slate-200 bg-white p-3;
+  }
+
+  .button {
+    @apply inline-flex min-h-10 items-center justify-center rounded-lg border border-brand-600 bg-brand-600 px-3.5 py-2 text-sm font-semibold text-white shadow-sm hover:bg-brand-700 hover:text-white;
   }
 
   .error {

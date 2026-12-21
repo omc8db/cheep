@@ -1,3 +1,16 @@
-<div class="thread-row {}" style="--thread-depth:0"><span class="thread-fold-spacer"></span><a href="/threads/{id}" hx-get="/threads/{id}" hx-target="#layout" hx-swap="outerHTML" hx-push-url="true"><span class="thread-name">{name}</span></a>
-<span class="thread-actions"><form action="/threads/{id}/archive" method="post">
-<button title="Unarchive thread">▴</button></form></span></div>
+<div class="thread-row {}" style="--thread-depth: 0">
+  <span class="thread-fold-spacer"></span
+  ><a
+    href="/threads/{id}"
+    hx-get="/threads/{id}"
+    hx-target="#layout"
+    hx-swap="outerHTML"
+    hx-push-url="true"
+    ><span class="thread-name">{name}</span></a
+  >
+  <span class="thread-actions"
+    ><form action="/threads/{id}/archive" method="post">
+      <button title="Unarchive thread">▴</button>
+    </form></span
+  >
+</div>

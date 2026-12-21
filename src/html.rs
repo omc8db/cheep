@@ -8,7 +8,7 @@ use syntect::{
     parsing::SyntaxSet,
 };
 
-use crate::db::{Emoji, Message, SearchResult, Thread, User};
+use crate::db::{Emoji, Invite, Message, SearchResult, Thread, User};
 
 pub fn escape_html(value: &str) -> String {
     value
@@ -63,18 +63,13 @@ fn shell(title: &str, body: String) -> String {
 
 fn header(user: &User) -> String {
     let picture = avatar_html(&user.name, user.picture.as_deref(), "header-avatar");
+    let server_name = std::env::var("CHEEP_SERVER_NAME").unwrap_or_else(|_| "Cheep".into());
     format!(
         include_str!("templates/header.html"),
         quick = quick_search(),
         picture = picture,
-        name = escape_html(&user.name)
-    )
-}
-
-pub fn render_waiting() -> String {
-    shell(
-        "Waiting for verification",
-        include_str!("templates/waiting.html").into(),
+        name = escape_html(&user.name),
+        server_name = escape_html(&server_name)
     )
 }
 
@@ -92,13 +87,47 @@ pub fn render_login(error: Option<&str>) -> String {
     )
 }
 
-pub fn render_register(error: Option<&str>) -> String {
+pub fn render_register(invite: &Invite, server_name: &str, error: Option<&str>) -> String {
     let error = error
         .map(|v| format!(r#"<p class="error">{}</p>"#, escape_html(v)))
         .unwrap_or_default();
     shell(
         "Register",
-        format!(include_str!("templates/register.html"), error = error),
+        format!(
+            include_str!("templates/register.html"),
+            code = escape_html(&invite.code),
+            inviter = escape_html(&invite.inviter_name),
+            server_name = escape_html(server_name),
+            error = error
+        ),
+    )
+}
+
+pub fn render_invalid_invite() -> String {
+    shell(
+        "Invalid invite",
+        include_str!("templates/invalid-invite.html").into(),
+    )
+}
+
+pub fn render_invite_page(user: &User) -> String {
+    shell(
+        "Invite people",
+        format!(
+            include_str!("templates/invite-new.html"),
+            header = header(user)
+        ),
+    )
+}
+
+pub fn render_invite_created(user: &User, code: &str) -> String {
+    shell(
+        "Invite ready",
+        format!(
+            include_str!("templates/invite-created.html"),
+            header = header(user),
+            code = escape_html(code)
+        ),
     )
 }
 
@@ -545,7 +574,7 @@ pub fn render_chat_layout(
     let user_catalog = serde_json::to_string(
         &users
             .iter()
-            .filter(|candidate| candidate.id != 1 && candidate.role != "unverified")
+            .filter(|candidate| candidate.id != 1)
             .map(|candidate| {
                 serde_json::json!({
                     "name": candidate.name,
@@ -668,7 +697,6 @@ pub fn render_users(user: &User, users: &[User]) -> String {
             let avatar = avatar_html(&u.name, u.picture.as_deref(), "avatar");
             let actions = if user.role == "admin" && u.id != user.id {
                 let (role, label, icon) = match u.role.as_str() {
-                    "unverified" => ("standard", "Approve account", "✓"),
                     "admin" => ("standard", "Make non-admin", "↓"),
                     _ => ("admin", "Make admin", "↑"),
                 };
@@ -842,7 +870,7 @@ pub fn render_search(context: &SearchRenderContext<'_>, results: &[SearchResult]
             )).collect::<String>(),
             user_options = users
                 .iter()
-                .filter(|user| user.id != 1 && user.role != "unverified")
+                .filter(|user| user.id != 1)
                 .map(|user| format!(
                     r#"<label><input type="checkbox" data-filter="user" value="{}"{}><span>{} <small>@{}</small></span></label>"#,
                     user.id,

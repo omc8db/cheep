@@ -1,5 +1,16 @@
 <article class="message" id="message-{id}" style="view-transition-name:message-{id}">
-<div class="author"><strong>{author}</strong></div>
-<form class="edit-form" action="/messages/{id}" method="post" hx-post="/messages/{id}" hx-swap="none">
-<textarea name="message" required maxlength="4096">{content}</textarea>
-<div class="flex gap-2"><button>Save changes</button><button type="button" onclick="window.location.reload()">Cancel</button></div></form></article>
+  <div class="author"><strong>{author}</strong></div>
+  <form
+    class="edit-form"
+    action="/messages/{id}"
+    method="post"
+    hx-post="/messages/{id}"
+    hx-swap="none"
+  >
+    <textarea name="message" required maxlength="4096">{content}</textarea>
+    <div class="flex gap-2">
+      <button>Save changes</button
+      ><button type="button" onclick="window.location.reload()">Cancel</button>
+    </div>
+  </form>
+</article>
