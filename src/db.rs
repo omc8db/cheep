@@ -1,6 +1,7 @@
 use std::{error::Error, path::Path};
 
 use argon2::{Argon2, PasswordHasher};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use regex::RegexBuilder;
 use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params};
 
@@ -70,6 +71,7 @@ pub struct Reaction {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Reactor {
+    pub id: i64,
     pub name: String,
     pub picture: Option<String>,
 }
@@ -106,6 +108,11 @@ pub struct BootstrapAdmin {
     pub name: String,
     pub email: String,
     pub password: String,
+}
+
+pub struct WebPushConfig {
+    pub private_key: String,
+    pub admin_email: String,
 }
 
 #[derive(Clone)]
@@ -197,6 +204,19 @@ pub fn open_database(
             id TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             expires_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id INTEGER PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            endpoint TEXT NOT NULL UNIQUE,
+            subscription TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS server_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         );
 
         CREATE TABLE IF NOT EXISTS invites (
@@ -322,8 +342,51 @@ pub fn open_database(
             ],
         )?;
     }
+    let has_vapid_key = db.query_row(
+        "SELECT EXISTS(
+                 SELECT 1 FROM server_settings WHERE key = 'vapid_private_key'
+             )",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_vapid_key {
+        db.execute(
+            "INSERT INTO server_settings (key, value) VALUES ('vapid_private_key', ?1)",
+            [generate_vapid_private_key()?],
+        )?;
+    }
     db.execute_batch("COMMIT")?;
     Ok(db)
+}
+
+fn generate_vapid_private_key() -> Result<String, &'static str> {
+    for _ in 0..16 {
+        let bytes = rand::random::<[u8; 32]>();
+        if p256::SecretKey::from_slice(&bytes).is_ok() {
+            return Ok(URL_SAFE_NO_PAD.encode(bytes));
+        }
+    }
+    Err("could not generate VAPID private key")
+}
+
+pub fn load_web_push_config(db: &Connection) -> rusqlite::Result<WebPushConfig> {
+    let private_key = db.query_row(
+        "SELECT value FROM server_settings WHERE key = 'vapid_private_key'",
+        [],
+        |row| row.get(0),
+    )?;
+    let admin_email = db.query_row(
+        "SELECT email FROM users
+         WHERE role = 'admin' AND deleted_at IS NULL
+         ORDER BY id
+         LIMIT 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(WebPushConfig {
+        private_key,
+        admin_email,
+    })
 }
 
 fn seed_standard_emojis(db: &Connection) -> rusqlite::Result<()> {
@@ -342,6 +405,27 @@ pub fn find_user_by_email(db: &Connection, email: &str) -> rusqlite::Result<Opti
         "SELECT id, name, username, password_hash, picture, role, email
          FROM users WHERE email = ?1 AND deleted_at IS NULL",
         [email],
+        |row| {
+            Ok(User {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                username: row.get(2)?,
+                password_hash: row.get(3)?,
+                picture: row.get(4)?,
+                role: row.get(5)?,
+                email: row.get(6)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn find_user_by_login(db: &Connection, login: &str) -> rusqlite::Result<Option<User>> {
+    db.query_row(
+        "SELECT id, name, username, password_hash, picture, role, email
+         FROM users
+         WHERE (email = ?1 OR username = ?1) AND deleted_at IS NULL",
+        [login],
         |row| {
             Ok(User {
                 id: row.get(0)?,
@@ -525,6 +609,81 @@ pub fn create_session(db: &Connection, user_id: i64, session_id: &str) -> rusqli
 pub fn delete_session(db: &Connection, session_id: &str) -> rusqlite::Result<()> {
     db.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
     Ok(())
+}
+
+pub fn save_push_subscription(
+    db: &Connection,
+    user_id: i64,
+    endpoint: &str,
+    subscription: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO push_subscriptions (user_id, endpoint, subscription)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(endpoint) DO UPDATE
+         SET user_id = excluded.user_id, subscription = excluded.subscription",
+        params![user_id, endpoint, subscription],
+    )?;
+    Ok(())
+}
+
+pub fn delete_push_subscription(
+    db: &Connection,
+    user_id: i64,
+    endpoint: &str,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM push_subscriptions WHERE user_id = ?1 AND endpoint = ?2",
+        params![user_id, endpoint],
+    )?;
+    Ok(())
+}
+
+pub fn load_push_subscriptions(db: &Connection, user_ids: &[i64]) -> rusqlite::Result<Vec<String>> {
+    if user_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = std::iter::repeat_n("?", user_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut statement = db.prepare(&format!(
+        "SELECT subscription FROM push_subscriptions WHERE user_id IN ({placeholders})"
+    ))?;
+    statement
+        .query_map(rusqlite::params_from_iter(user_ids), |row| row.get(0))?
+        .collect()
+}
+
+pub fn mentioned_user_ids(
+    db: &Connection,
+    content: &str,
+    thread_id: i64,
+    author_id: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    let mut statement = db.prepare(
+        "SELECT users.id, users.username
+         FROM users
+         WHERE users.id != 1
+           AND users.id != ?2
+           AND users.deleted_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM mutes
+             WHERE mutes.user_id = users.id AND mutes.thread_id = ?1
+           )",
+    )?;
+    let content = content.to_lowercase();
+    statement
+        .query_map(params![thread_id, author_id], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .filter_map(|result| match result {
+            Ok((id, username)) if content.contains(&format!("@{}", username.to_lowercase())) => {
+                Some(Ok(id))
+            }
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
 }
 
 pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Thread>> {
@@ -752,6 +911,7 @@ pub fn load_messages(
                         'count', reaction_counts.count,
                         'reactors', (
                             SELECT json_group_array(json_object(
+                                'id', users.id,
                                 'name', users.name,
                                 'picture', users.picture
                             ))
@@ -820,6 +980,7 @@ pub fn load_messages_before(
                         'count', reaction_counts.count,
                         'reactors', (
                             SELECT json_group_array(json_object(
+                                'id', users.id,
                                 'name', users.name,
                                 'picture', users.picture
                             ))
@@ -923,7 +1084,7 @@ fn load_messages_for_range(
                         'unicode', emojis.unicode, 'filename', emojis.filename,
                         'count', reaction_counts.count,
                         'reactors', (
-                            SELECT json_group_array(json_object('name', users.name, 'picture', users.picture))
+                            SELECT json_group_array(json_object('id', users.id, 'name', users.name, 'picture', users.picture))
                             FROM reactions AS reactor_reactions
                             JOIN users ON users.id = reactor_reactions.user_id
                             WHERE reactor_reactions.message_id = messages.id
@@ -984,6 +1145,7 @@ pub fn load_message(
                         'count', reaction_counts.count,
                         'reactors', (
                             SELECT json_group_array(json_object(
+                                'id', users.id,
                                 'name', users.name,
                                 'picture', users.picture
                             ))
@@ -1092,8 +1254,27 @@ pub fn update_message_attachments(
 }
 
 pub fn delete_message(db: &Connection, message_id: i64) -> rusqlite::Result<()> {
-    db.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
-    Ok(())
+    let transaction = db.unchecked_transaction()?;
+    transaction.execute(
+        "UPDATE threads
+         SET last_message_id = (
+             SELECT MAX(id) FROM messages
+             WHERE messages.thread_id = threads.id AND id != ?1 AND deleted_at IS NULL
+         )
+         WHERE last_message_id = ?1",
+        [message_id],
+    )?;
+    transaction.execute(
+        "UPDATE last_seen
+         SET message_id = (
+             SELECT MAX(id) FROM messages
+             WHERE messages.thread_id = last_seen.thread_id AND id < ?1 AND deleted_at IS NULL
+         )
+         WHERE message_id = ?1",
+        [message_id],
+    )?;
+    transaction.execute("DELETE FROM messages WHERE id = ?1", [message_id])?;
+    transaction.commit()
 }
 
 pub fn restore_message(db: &Connection, message_id: i64) -> rusqlite::Result<bool> {
@@ -1378,6 +1559,19 @@ pub fn toggle_reaction(
     Ok(true)
 }
 
+pub fn remove_reaction(
+    db: &Connection,
+    message_id: i64,
+    user_id: i64,
+    emoji_id: i64,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM reactions WHERE message_id = ?1 AND user_id = ?2 AND emoji_id = ?3",
+        params![message_id, user_id, emoji_id],
+    )?;
+    Ok(())
+}
+
 pub fn delete_custom_emoji(db: &Connection, emoji_id: i64) -> rusqlite::Result<Option<String>> {
     let filename = db
         .query_row(
@@ -1579,6 +1773,82 @@ mod tests {
     }
 
     #[test]
+    fn discarding_failed_message_restores_thread_and_read_positions() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE messages (id INTEGER PRIMARY KEY, thread_id INTEGER, deleted_at TEXT);
+             CREATE TABLE threads (id INTEGER PRIMARY KEY, last_message_id INTEGER REFERENCES messages(id));
+             CREATE TABLE last_seen (thread_id INTEGER, message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE);
+             INSERT INTO messages VALUES (1, 1, NULL), (2, 1, NULL);
+             INSERT INTO threads VALUES (1, 2);
+             INSERT INTO last_seen VALUES (1, 2);",
+        )
+        .unwrap();
+
+        delete_message(&db, 2).unwrap();
+        assert_eq!(
+            db.query_row("SELECT last_message_id FROM threads", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            db.query_row("SELECT message_id FROM last_seen", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        delete_message(&db, 1).unwrap();
+        assert_eq!(
+            db.query_row("SELECT last_message_id FROM threads", [], |row| row
+                .get::<_, Option<i64>>(0))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            db.query_row("SELECT message_id FROM last_seen", [], |row| row
+                .get::<_, Option<i64>>(0))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn reaction_reactors_keep_user_ids_and_removal_is_scoped_and_idempotent() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE users (id INTEGER, name TEXT, picture TEXT);
+             CREATE TABLE messages (id INTEGER, thread_id INTEGER, user_id INTEGER,
+                 created_at TEXT, content TEXT, attachments TEXT, deleted_at TEXT);
+             CREATE TABLE emojis (id INTEGER, name TEXT, unicode TEXT, filename TEXT);
+             CREATE TABLE reactions (message_id INTEGER, user_id INTEGER, emoji_id INTEGER);
+             INSERT INTO users VALUES (1, 'Same name', NULL), (2, 'Same name', NULL);
+             INSERT INTO messages VALUES (1, 1, 1, '2024-01-01', 'hello', '[]', NULL);
+             INSERT INTO emojis VALUES (1, 'bird', '🐦', NULL);
+             INSERT INTO reactions VALUES (1, 1, 1), (1, 2, 1);",
+        )
+        .unwrap();
+        let messages = [
+            load_message(&db, 1, 1).unwrap().unwrap(),
+            load_messages(&db, 1, 1, None, 10).unwrap().remove(0),
+            load_messages_before(&db, 1, 1, 2, 10).unwrap().remove(0),
+            load_messages_after(&db, 1, 1, 0, 10).unwrap().remove(0),
+        ];
+        for message in messages {
+            let mut ids: Vec<_> = message.reactions[0].reactors.iter().map(|r| r.id).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, [1, 2]);
+        }
+
+        remove_reaction(&db, 1, 1, 1).unwrap();
+        remove_reaction(&db, 1, 1, 1).unwrap();
+        let remaining = load_message(&db, 2, 1).unwrap().unwrap();
+        assert_eq!(remaining.reactions[0].count, 1);
+        assert_eq!(remaining.reactions[0].reactors[0].id, 2);
+    }
+
+    #[test]
     fn mentions_preserve_unread_position_and_mark_thread_tagged() {
         let path = std::env::temp_dir().join(format!(
             "cheep-mention-state-{}.sqlite3",
@@ -1708,6 +1978,42 @@ mod tests {
         );
         drop(db);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn mention_recipients_exclude_author_and_muted_users() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-push-recipients-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let author = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let recipient = create_test_user(&db, "Wren", "wren", "wren@example.test");
+        let thread = create_thread(&db, "Push", None).unwrap();
+        let mentioned =
+            mentioned_user_ids(&db, "hello @wren and @admin", thread, author.id).unwrap();
+        assert_eq!(mentioned, [recipient]);
+        toggle_mute(&db, recipient, thread).unwrap();
+        assert!(
+            mentioned_user_ids(&db, "@wren", thread, author.id)
+                .unwrap()
+                .is_empty()
+        );
+        save_push_subscription(&db, recipient, "https://push.example/one", "{}").unwrap();
+        assert_eq!(load_push_subscriptions(&db, &[recipient]).unwrap(), ["{}"]);
+        delete_push_subscription(&db, recipient, "https://push.example/one").unwrap();
+        assert!(
+            load_push_subscriptions(&db, &[recipient])
+                .unwrap()
+                .is_empty()
+        );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

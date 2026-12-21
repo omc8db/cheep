@@ -13,6 +13,18 @@ function loadEmojiCatalog(){
   return emojiCatalogPromise;
 }
 const recentReactions=JSON.parse(localStorage.getItem('cheep-reactions')||'[]');
+function updateMessageDetailsChoices(picker){
+  if(picker.dataset.submitting)return;
+  const message=document.getElementById('message-'+picker.dataset.messageId);
+  const userId=currentLayout()?.dataset.userId;
+  const mine=new Set([...message?.querySelectorAll('.reaction')||[]]
+    .filter(reaction=>[...reaction.querySelectorAll('.reactor')].some(reactor=>reactor.dataset.userId===userId))
+    .map(reaction=>reaction.dataset.emojiId));
+  picker.querySelectorAll('.reaction-choice').forEach(button=>{
+    button.disabled=mine.has(button.dataset.emojiId);
+    button.title=button.disabled?'You already gave this reaction':'';
+  });
+}
 function renderReactionChoices(popup,emojiCatalog,filter=''){
   const options=popup.querySelector('.reaction-options');
   options.replaceChildren();
@@ -33,6 +45,7 @@ function renderReactionChoices(popup,emojiCatalog,filter=''){
     button.append(document.createTextNode(emoji.name));
     options.append(button);
   }
+  if(popup.matches('.message-details-picker'))updateMessageDetailsChoices(popup);
 }
 document.addEventListener('toggle',async event=>{
   if(event.target.matches('.reaction-picker')&&event.target.open){
@@ -61,13 +74,20 @@ document.addEventListener('toggle',async event=>{
   }
 },true);
 document.addEventListener('input',async event=>{
-  if(event.target.matches('.reaction-popup input')){
+  if(event.target.matches('.reaction-popup input,.message-details-picker input')){
+    const popup=event.target.closest('.reaction-popup,.message-details-picker');
     try{
       const catalog=await loadEmojiCatalog();
-      renderReactionChoices(event.target.closest('.reaction-popup'),catalog,event.target.value);
+      if(popup.isConnected){
+        if(popup.matches('.message-details-picker'))popup.querySelector('.reaction-status').textContent='';
+        renderReactionChoices(popup,catalog,event.target.value);
+      }
     }catch(error){
-      console.error('Could not load emoji catalog',error);
-      event.target.closest('.reaction-popup').querySelector('.reaction-options').textContent='Could not load reactions. Close and reopen to retry.';
+      if(popup.matches('.message-details-picker'))showMessageDetailsCatalogError(popup,error);
+      else{
+        console.error('Could not load emoji catalog',error);
+        popup.querySelector('.reaction-options').textContent='Could not load reactions. Close and reopen to retry.';
+      }
     }
   }
 });
@@ -87,20 +107,48 @@ document.addEventListener('click',async event=>{
   }
   const choice=event.target.closest('.reaction-choice');
   if(!choice)return;
-  const picker=choice.closest('.reaction-picker');
+  const picker=choice.closest('.reaction-picker,.message-details-picker');
   const id=Number(choice.dataset.emojiId);
   const body=new URLSearchParams({emoji_id:String(id)});
   preserveMessageViewport();
-  const response=await fetch('/messages/'+picker.dataset.messageId+'/react',{
-    method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
-  });
-  if(response.ok){
+  const detailPicker=picker.matches('.message-details-picker');
+  if(detailPicker){
+    if(picker.dataset.submitting)return;
+    picker.dataset.submitting='true';
+    picker.querySelector('input').disabled=true;
+    picker.querySelectorAll('.reaction-choice').forEach(button=>button.disabled=true);
+    picker.querySelector('.reaction-status').textContent='Adding reaction…';
+  }
+  try{
+    const response=await fetch('/messages/'+picker.dataset.messageId+'/react',{
+      method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body
+    });
+    if(!response.ok)throw new Error(`Reaction request failed: ${response.status}`);
     const updated=[id,...recentReactions.filter(x=>x!==id)].slice(0,12);
     recentReactions.splice(0,recentReactions.length,...updated);
-    localStorage.setItem('cheep-reactions',JSON.stringify(updated));
-    const popup=picker.querySelector('.reaction-popup');
-    if(popup.matches(':popover-open')) popup.hidePopover();
-    picker.removeAttribute('open');
+    try{
+      localStorage.setItem('cheep-reactions',JSON.stringify(updated));
+    }catch(error){
+      console.error('Could not save recent reactions',error);
+    }
+    if(detailPicker){
+      messageDetailsReactionAdded(picker,id);
+    }else{
+      const popup=picker.querySelector('.reaction-popup');
+      if(popup.matches(':popover-open')) popup.hidePopover();
+      picker.removeAttribute('open');
+    }
+  }catch(error){
+    console.error('Could not add reaction',error);
+    if(detailPicker&&picker.isConnected){
+      delete picker.dataset.submitting;
+      picker.querySelector('input').disabled=false;
+      const catalog=await loadEmojiCatalog();
+      renderReactionChoices(picker,catalog,picker.querySelector('input').value);
+      picker.querySelector('.reaction-status').textContent='Could not add reaction. Please try again.';
+    }else{
+      showToast('could not add reaction');
+    }
   }
 });
 document.addEventListener('click',event=>{

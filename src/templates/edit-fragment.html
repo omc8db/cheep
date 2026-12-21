@@ -1,4 +1,10 @@
-<article class="message" id="message-{id}" style="view-transition-name:message-{id}">
+<article
+  class="message"
+  id="message-{id}"
+  sse-swap="replace-message-{id}"
+  hx-swap="outerHTML"
+  style="view-transition-name:message-{id}"
+>
   <div class="author"><strong>{author}</strong></div>
   <form
     class="edit-form"

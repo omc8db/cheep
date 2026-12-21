@@ -25,8 +25,8 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 - [ ] Aarch64 cross-compilation
 - [ ] Docker images and release binaries
 - [ ] Benchmarking
-- [ ] Push Notifications
-- [ ] Progressive Web App
+- [x] Push Notifications
+- [x] Progressive Web App
 - [ ] OIDC Sign-in
 
 ## Build
@@ -72,7 +72,6 @@ CHEEP_ADMIN_PASSWORD='choose-a-password' ./target/release/cheep
 - `CHEEP_DB_PATH` defaults to `cheep.sqlite3`.
 - `CHEEP_BIND` defaults to `0.0.0.0:3000`.
 - `CHEEP_UPLOADS_DIR` defaults to `uploads`.
-- `CHEEP_MAX_UPLOAD_BYTES` defaults to `26214400` (25 MiB).
 - `CHEEP_SECURE_COOKIES=true` adds `Secure` to session cookies.
 - `CHEEP_SERVER_NAME` defaults to `Cheep` and controls the name shown on invite
   signup pages.

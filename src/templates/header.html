@@ -5,7 +5,23 @@
       >powered by <a href="https://github.com/omc8db/cheep">🐤 cheep</a></span
     >
   </div>
-  <div class="header-search">{quick}<a class="header-link" href="/search">Advanced search</a></div>
+  <div class="header-search">
+    <button
+      class="mobile-search-toggle"
+      type="button"
+      title="Search"
+      aria-label="Open search"
+      aria-expanded="false"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="10.5" cy="10.5" r="6.5"></circle>
+        <path d="m15.5 15.5 5 5"></path>
+      </svg>
+    </button>
+    <div class="header-search-panel">
+      {quick}<a class="header-link" href="/search">Advanced search</a>
+    </div>
+  </div>
   <div class="header-actions">
     <button class="theme-toggle" type="button" title="Switch theme" aria-label="Switch theme">
       ☾

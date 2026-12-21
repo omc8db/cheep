@@ -14,7 +14,8 @@ use crate::{AppError, AppState, LoginAttempts, chat, db, db_call, html, upload};
 
 #[derive(Deserialize)]
 pub struct LoginForm {
-    email: String,
+    #[serde(alias = "email")]
+    login: String,
     password: String,
 }
 
@@ -173,8 +174,8 @@ pub async fn login(
     State(state): State<AppState>,
     Form(form): Form<LoginForm>,
 ) -> Result<Response, AppError> {
-    let email = form.email.trim().to_lowercase();
-    if email.len() > 254 {
+    let login = form.login.trim().to_lowercase();
+    if login.is_empty() || login.len() > 254 {
         return Err(AppError::bad_request("invalid login"));
     }
     let token = rand::random::<u128>();
@@ -183,7 +184,7 @@ pub async fn login(
             .login_attempts
             .lock()
             .map_err(|_| AppError::internal("login limiter lock poisoned"))?;
-        if !reserve_login(&mut attempts, &email, Instant::now(), token) {
+        if !reserve_login(&mut attempts, &login, Instant::now(), token) {
             return Ok((
                 StatusCode::TOO_MANY_REQUESTS,
                 Html(html::render_login(Some(
@@ -193,8 +194,8 @@ pub async fn login(
                 .into_response());
         }
     }
-    let lookup_email = email.clone();
-    let user = db_call(&state, move |db| db::find_user_by_email(db, &lookup_email)).await?;
+    let lookup_login = login.clone();
+    let user = db_call(&state, move |db| db::find_user_by_login(db, &lookup_login)).await?;
     let hash = user
         .as_ref()
         .map(|u| u.password_hash.clone())
@@ -205,7 +206,9 @@ pub async fn login(
     if !valid || user.is_none() {
         return Ok((
             StatusCode::UNAUTHORIZED,
-            Html(html::render_login(Some("Invalid email or password"))),
+            Html(html::render_login(Some(
+                "Invalid username, email, or password",
+            ))),
         )
             .into_response());
     }
@@ -216,7 +219,7 @@ pub async fn login(
             .login_attempts
             .lock()
             .map_err(|_| AppError::internal("login limiter lock poisoned"))?;
-        release_login(&mut attempts, &email, token);
+        release_login(&mut attempts, &login, token);
     }
 
     let id = random_session_id();

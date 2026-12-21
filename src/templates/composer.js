@@ -1,3 +1,29 @@
+function positionComposerPopup(popup,composer){
+  if(!popup.matches(':popover-open')||!composer.isConnected)return;
+  const viewport=window.visualViewport;
+  const left=viewport?.offsetLeft||0;
+  const top=viewport?.offsetTop||0;
+  const width=viewport?.width||innerWidth;
+  const anchor=composer.getBoundingClientRect();
+  popup.style.inset='auto';
+  popup.style.margin='0';
+  popup.style.maxWidth=Math.max(0,width-16)+'px';
+  popup.style.maxHeight=Math.max(0,anchor.top-top-16)+'px';
+  const bounds=popup.getBoundingClientRect();
+  popup.style.left=Math.max(left+8,Math.min(anchor.left,left+width-bounds.width-8))+'px';
+  popup.style.top=Math.max(top+8,anchor.top-bounds.height-8)+'px';
+}
+
+function repositionComposerPopups(){
+  requestAnimationFrame(()=>{
+    const root=document.getElementById('layout');
+    const composer=root?.querySelector('.composer textarea');
+    if(composer)root.querySelectorAll('.mention-popup:popover-open').forEach(popup=>positionComposerPopup(popup,composer));
+  });
+}
+window.visualViewport?.addEventListener('resize',repositionComposerPopups);
+window.visualViewport?.addEventListener('scroll',repositionComposerPopups);
+window.addEventListener('resize',repositionComposerPopups);
 
 function initComposer(root){
   if(!root||root.dataset.composerInitialized)return;
@@ -7,6 +33,7 @@ function initComposer(root){
   root.dataset.composerInitialized='true';
   const preview=root.querySelector('.attachment-preview');
   let selectedFiles=[];
+  let submittedDraft;
   const userCatalog=JSON.parse(root.querySelector('#user-catalog')?.textContent||'[]');
   const mentionPopup=document.createElement('div');
   mentionPopup.className='mention-popup';
@@ -15,8 +42,38 @@ function initComposer(root){
   root.append(mentionPopup);
   const mentionInput=mentionPopup.querySelector('input');
   let mentionStart=-1;
+  const reactionPopup=document.createElement('div');
+  reactionPopup.className='mention-popup reaction-composer-popup';
+  reactionPopup.setAttribute('popover','auto');
+  reactionPopup.innerHTML='<div class="mention-options reaction-composer-options"></div><input type="search" placeholder="Find a reaction" aria-label="Find a reaction" autocomplete="off">';
+  root.append(reactionPopup);
+  const reactionInput=reactionPopup.querySelector('input');
+  let reactionStart=-1;
+  let emojiCatalog=[];
+  let emojiCatalogLoading;
+  const loadComposerEmojiCatalog=()=>{
+    if(emojiCatalog.length)return Promise.resolve(emojiCatalog);
+    if(!emojiCatalogLoading){
+      emojiCatalogLoading=loadEmojiCatalog().then(catalog=>{
+        emojiCatalog=catalog;
+        return catalog;
+      }).catch(error=>{
+        emojiCatalogLoading=null;
+        throw error;
+      });
+    }
+    return emojiCatalogLoading;
+  };
   const closeMentions=()=>{
     if(mentionPopup.matches(':popover-open'))mentionPopup.hidePopover();
+  };
+  let reactionRequest=0;
+  const closeReactions=()=>{
+    reactionRequest++;
+    if(reactionPopup.matches(':popover-open'))reactionPopup.hidePopover();
+  };
+  const placePopup=popup=>{
+    requestAnimationFrame(()=>positionComposerPopup(popup,composer));
   };
   const insertMention=user=>{
     const end=composer.selectionStart;
@@ -51,14 +108,52 @@ function initComposer(root){
       options.append(button);
     }
     if(!mentionPopup.matches(':popover-open'))mentionPopup.showPopover();
-    requestAnimationFrame(()=>{
-      const anchor=composer.getBoundingClientRect();
-      const bounds=mentionPopup.getBoundingClientRect();
-      mentionPopup.style.inset='auto';
-      mentionPopup.style.margin='0';
-      mentionPopup.style.left=Math.max(8,Math.min(anchor.left,innerWidth-bounds.width-8))+'px';
-      mentionPopup.style.top=Math.max(8,anchor.top-bounds.height-8)+'px';
-    });
+    placePopup(mentionPopup);
+  };
+  const insertReaction=emoji=>{
+    const end=composer.selectionStart;
+    composer.setRangeText(':'+emoji.name+': ',reactionStart,end,'end');
+    closeReactions();
+    resize();
+    composer.focus();
+  };
+  const showReactions=async filter=>{
+    const request=++reactionRequest;
+    let catalog;
+    try{
+      catalog=await loadComposerEmojiCatalog();
+    }catch(error){
+      console.error('Could not load emoji catalog',error);
+      if(request===reactionRequest)closeReactions();
+      return;
+    }
+    if(request!==reactionRequest||!composer.isConnected)return;
+    const options=reactionPopup.querySelector('.reaction-composer-options');
+    options.replaceChildren();
+    const term=filter.toLocaleLowerCase();
+    for(const emoji of catalog.filter(item=>item.name.toLocaleLowerCase().includes(term)).sort((a,b)=>Number(Boolean(b.filename))-Number(Boolean(a.filename))||a.name.localeCompare(b.name)).slice(0,100)){
+      const button=document.createElement('button');
+      button.type='button';
+      button.className='mention-choice';
+      if(emoji.filename){
+        const image=document.createElement('img');
+        image.src='/uploads/reactions/'+emoji.filename;
+        image.alt='';
+        button.append(image);
+      }else{
+        const icon=document.createElement('span');
+        icon.className='reaction-composer-icon';
+        icon.textContent=emoji.unicode||'';
+        button.append(icon);
+      }
+      const label=document.createElement('span');
+      label.textContent=':'+emoji.name+':';
+      button.append(label);
+      button.addEventListener('click',()=>insertReaction(emoji));
+      options.append(button);
+    }
+    if(!reactionPopup.matches(':popover-open'))reactionPopup.showPopover();
+    placePopup(reactionPopup);
   };
   const detectMention=()=>{
     const before=composer.value.slice(0,composer.selectionStart);
@@ -72,6 +167,19 @@ function initComposer(root){
     mentionInput.value=match[1];
     showMentions(match[1]);
   };
+  const detectReaction=()=>{
+    const before=composer.value.slice(0,composer.selectionStart);
+    const match=before.match(/(?:^|\s):([A-Za-z0-9_+-]*)$/);
+    if(!match){
+      closeReactions();
+      reactionStart=-1;
+      return false;
+    }
+    reactionStart=composer.selectionStart-match[1].length-1;
+    reactionInput.value=match[1];
+    showReactions(match[1]);
+    return true;
+  };
   const resize=()=>{
     composer.style.height='auto';
     composer.style.height=Math.min(composer.scrollHeight,160)+'px';
@@ -80,8 +188,38 @@ function initComposer(root){
     composer.form.reset();
     selectedFiles=[];
     preview.replaceChildren();
+    closeMentions();
+    closeReactions();
     resize();
   };
+  const status=root.querySelector('.composer-status');
+  composer.form.addEventListener('htmx:beforeRequest',event=>{
+    if(event.target!==composer.form)return;
+    status.textContent='';
+    submittedDraft={text:composer.value,files:[...selectedFiles]};
+  });
+  composer.form.addEventListener('htmx:afterRequest',event=>{
+    if(event.target!==composer.form)return;
+    if(event.detail.successful){
+      if(submittedDraft&&composer.value===submittedDraft.text&&
+        selectedFiles.length===submittedDraft.files.length&&
+        selectedFiles.every((file,index)=>file===submittedDraft.files[index])){
+        clearComposer();
+      }else{
+        status.textContent='Message sent. Your newer draft has been kept.';
+      }
+      return;
+    }
+    const response=event.detail.xhr;
+    if(response?.status===401)status.textContent='Your session has expired. Sign in again before sending.';
+    else if(response?.status===413||response?.responseText==='upload is too large'){
+      status.textContent='Attachments are too large. Remove a file and try again.';
+    }else if(response?.responseText==='Unsupported or invalid image. Use JPEG, PNG, GIF or WebP.'){
+      status.textContent=response.responseText+' Your draft has been kept.';
+    }else{
+      status.textContent='Could not send message. Your text and attachments have been kept; please try again.';
+    }
+  });
   const syncFiles=()=>{
     const transfer=new DataTransfer();
     selectedFiles.forEach(file=>transfer.items.add(file));
@@ -120,7 +258,9 @@ function initComposer(root){
   };
   composer.addEventListener('input',()=>{
     resize();
-    detectMention();
+    closeMentions();
+    closeReactions();
+    if(!detectReaction())detectMention();
   });
   composer.addEventListener('keydown',e=>{
     if(e.key==='Enter'&&!e.shiftKey){
@@ -128,13 +268,24 @@ function initComposer(root){
       composer.form.requestSubmit();
     }else if(e.key==='Escape'){
       closeMentions();
+      closeReactions();
     }
+  });
+  composer.form.querySelector('.composer-controls button').addEventListener('pointerdown',event=>{
+    if(event.pointerType==='touch'&&document.activeElement===composer)event.preventDefault();
   });
   composer.addEventListener('dragover',e=>e.preventDefault());
   mentionInput.addEventListener('input',()=>showMentions(mentionInput.value));
   mentionInput.addEventListener('keydown',event=>{
     if(event.key==='Escape'){
       closeMentions();
+      composer.focus();
+    }
+  });
+  reactionInput.addEventListener('input',()=>showReactions(reactionInput.value));
+  reactionInput.addEventListener('keydown',event=>{
+    if(event.key==='Escape'){
+      closeReactions();
       composer.focus();
     }
   });

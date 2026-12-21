@@ -8,6 +8,7 @@
   data-target-message="{target_id}"
   data-at-latest="{at_latest}"
   data-user-id="{user_id}"
+  data-user-admin="{user_admin}"
 >
   <div class="thread-activity-listener" sse-swap="thread-activity" hx-swap="none"></div>
   <aside class="sidebar" aria-label="Threads">
@@ -28,7 +29,11 @@
           >☷</a
         >
         <details class="new-thread">
-          <summary title="Create thread" aria-label="Create thread">+</summary>
+          <summary title="Create thread" aria-label="Create thread">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 5v14M5 12h14"></path>
+            </svg>
+          </summary>
           <form action="/threads" method="post">
             <label class="field"
               ><span>New thread</span
@@ -49,6 +54,18 @@
         Threads
       </button>
       <h2>{name}</h2>
+      <button
+        class="chat-mobile-search-toggle"
+        type="button"
+        title="Search"
+        aria-label="Open search"
+        aria-expanded="false"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="10.5" cy="10.5" r="6.5"></circle>
+          <path d="m15.5 15.5 5 5"></path>
+        </svg>
+      </button>
       <form
         class="rewind-form"
         action="/threads/{id}"
@@ -58,9 +75,20 @@
         hx-swap="outerHTML"
         hx-push-url="true"
       >
-        <input name="date" type="date" required aria-label="Rewind to date" /><button>
-          Rewind
+        <button
+          class="rewind-toggle"
+          type="button"
+          title="Rewind to date"
+          aria-label="Rewind to date"
+          aria-expanded="false"
+        >
+          ↶
         </button>
+        <div class="rewind-fields">
+          <input name="date" type="date" required aria-label="Rewind to date" /><button>
+            Rewind
+          </button>
+        </div>
       </form>
     </div>
     <div class="messages-wrap">
@@ -84,7 +112,6 @@
       enctype="multipart/form-data"
       hx-post="/threads/{id}/messages"
       hx-swap="none"
-      hx-on::after-request="clearComposer()"
     >
       {composer_picture}
       <div class="composer-input">
@@ -96,6 +123,7 @@
           aria-label="Message {name}"
         ></textarea>
         <div class="attachment-preview" aria-label="Selected attachments"></div>
+        <p class="composer-status" role="alert"></p>
         <div class="composer-controls">
           <label title="Attach file" aria-label="Attach file"
             >+ Attach<input type="file" name="files" multiple /></label

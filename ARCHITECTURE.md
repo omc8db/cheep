@@ -21,7 +21,6 @@ custom emoji changes are reflected on the next page load.
 | `CHEEP_DB_PATH` | `cheep.sqlite3` | SQLite database path |
 | `CHEEP_BIND` | `0.0.0.0:3000` | HTTP listener address |
 | `CHEEP_UPLOADS_DIR` | `uploads` | Uploaded messages, profile pictures, and custom emoji directory |
-| `CHEEP_MAX_UPLOAD_BYTES` | `26214400` | Maximum combined upload size for one message, in bytes |
 | `CHEEP_SECURE_COOKIES` | disabled | Set to `true` to add `Secure` to session cookies |
 | `CHEEP_SERVER_NAME` | `Cheep` | Server name shown on invite signup pages |
 | `CHEEP_ADMIN_USERNAME` | none | Initial administrator display name; required only for a new database |
@@ -36,6 +35,7 @@ SQLite database path: `CHEEP_DB_PATH`, defaulting to `cheep.sqlite3`.
 ```sql
 users(id, name, username UNIQUE, email UNIQUE, password_hash, picture, role, deleted_at, created_at)
 sessions(id PRIMARY KEY, user_id, expires_at)
+server_settings(key PRIMARY KEY, value)
 invites(code PRIMARY KEY, created_by, created_at, expires_at, used_at, used_by)
 threads(id, name, parent_id, last_message_id, archived)
 messages(id, thread_id, user_id, created_at, content, attachments, deleted_at)

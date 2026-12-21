@@ -8,7 +8,10 @@ use syntect::{
     parsing::SyntaxSet,
 };
 
-use crate::db::{Emoji, Invite, Message, SearchResult, Thread, User};
+use crate::{
+    db::{Emoji, Invite, Message, SearchResult, Thread, User},
+    reactions::EmojiCatalog,
+};
 
 pub fn escape_html(value: &str) -> String {
     value
@@ -188,7 +191,11 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
             } else {
                 "Mute thread"
             },
-            mute_icon = if thread.muted { "🔊" } else { "🔇" },
+            mute_icon = if thread.muted {
+                r#"<path d="m15 9 6 6m0-6-6 6"></path>"#
+            } else {
+                r#"<path d="M15 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"></path>"#
+            },
             tagged = tagged
         ));
     }
@@ -228,31 +235,53 @@ pub fn render_archived_fragment(threads: &[Thread], next_offset: i64, has_more: 
     output
 }
 
-fn markdown_to_html(
-    markdown: &str,
-    custom_emojis: &[Emoji],
-    highlight: Option<(&str, &str)>,
-    tag_name: Option<&str>,
-) -> String {
-    let mut markdown = markdown.to_owned();
-    for emoji in custom_emojis {
-        markdown = markdown.replace(
-            &format!(":{}:", emoji.name),
-            &format!(
-                r#"<img class="custom-emoji" src="/uploads/reactions/{}" alt=":{}:" title=":{}:">"#,
-                escape_html(emoji.filename.as_deref().unwrap_or_default()),
-                escape_html(&emoji.name),
-                escape_html(&emoji.name)
-            ),
-        );
+struct MarkdownRenderer<'a> {
+    emojis: &'a EmojiCatalog,
+    tag: Option<(Regex, String)>,
+    highlight: Option<Regex>,
+}
+
+impl<'a> MarkdownRenderer<'a> {
+    fn new(
+        emojis: &'a EmojiCatalog,
+        tag_name: Option<&str>,
+        highlight: Option<(&str, &str)>,
+    ) -> Self {
+        let tag = tag_name.and_then(|name| {
+            RegexBuilder::new(&format!(r"(?i)@{}", regex::escape(name)))
+                .build()
+                .ok()
+                .map(|regex| {
+                    (
+                        regex,
+                        format!(
+                            r#"<span class="tagged-mention">@{}</span>"#,
+                            escape_html(name)
+                        ),
+                    )
+                })
+        });
+        Self {
+            emojis,
+            tag,
+            highlight: highlight.and_then(|(query, mode)| highlight_regex(query, mode)),
+        }
     }
+}
+
+fn markdown_to_html(markdown: &str, renderer: &MarkdownRenderer<'_>) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_SMART_PUNCTUATION;
-    let parser = Parser::new_ext(&markdown, options);
+    let parser = Parser::new_ext(markdown, options);
     let mut events = Vec::new();
+    let mut reaction_placeholders = Vec::new();
+    static REACTION_TOKEN: OnceLock<Regex> = OnceLock::new();
+    let reaction_token = REACTION_TOKEN.get_or_init(|| {
+        Regex::new(r":([A-Za-z0-9_+-]+):").expect("valid reaction shortcode regex")
+    });
     let mut code_block = None::<(String, String)>;
     for event in parser {
         match event {
@@ -275,6 +304,25 @@ fn markdown_to_html(
                 let highlighted = highlight_code(&language, &code);
                 events.push(Event::Html(highlighted.into()));
             }
+            Event::Text(text) if code_block.is_none() => {
+                let mut cursor = 0;
+                for matched in reaction_token.find_iter(&text) {
+                    let shortcode = &text[matched.start() + 1..matched.end() - 1];
+                    let Some(emoji) = renderer.emojis.find(shortcode) else {
+                        continue;
+                    };
+                    if matched.start() > cursor {
+                        events.push(Event::Text(text[cursor..matched.start()].to_owned().into()));
+                    }
+                    let placeholder = format!("CHEEPREACTION{}TOKEN", emoji.id);
+                    events.push(Event::Text(placeholder.clone().into()));
+                    reaction_placeholders.push((placeholder, embedded_reaction_html(emoji)));
+                    cursor = matched.end();
+                }
+                if cursor < text.len() {
+                    events.push(Event::Text(text[cursor..].to_owned().into()));
+                }
+            }
             event if code_block.is_none() => events.push(event),
             _ => {}
         }
@@ -287,23 +335,40 @@ fn markdown_to_html(
         .add_tag_attributes("code", &["class"])
         .add_tag_attributes("span", &["class"]);
     let mut rendered = sanitizer.clean(&rendered).to_string();
-    if let Some(name) = tag_name
-        && let Ok(regex) = RegexBuilder::new(&format!(r"(?i)@{}", regex::escape(name))).build()
-    {
+    for (placeholder, html) in reaction_placeholders {
+        rendered = rendered.replace(&placeholder, &html);
+    }
+    if let Some((regex, replacement)) = &renderer.tag {
         rendered = regex
-            .replace_all(
-                &rendered,
-                &format!(
-                    r#"<span class="tagged-mention">@{}</span>"#,
-                    escape_html(name)
-                ),
-            )
+            .replace_all(&rendered, replacement.as_str())
             .to_string();
     }
 
-    highlight
-        .and_then(|(query, mode)| highlight_regex(query, mode))
-        .map(|regex| highlight_html(&rendered, &regex))
+    fn embedded_reaction_html(emoji: &Emoji) -> String {
+        let icon = emoji
+            .unicode
+            .as_deref()
+            .map(escape_html)
+            .or_else(|| {
+                emoji.filename.as_deref().map(|filename| {
+                    format!(
+                        r#"<img class="custom-emoji" src="/uploads/reactions/{}" alt=":{}:">"#,
+                        escape_html(filename),
+                        escape_html(&emoji.name)
+                    )
+                })
+            })
+            .unwrap_or_default();
+        format!(
+            r#"<span class="embedded-reaction" tabindex="0" aria-label="Reaction :{name}:"><span class="embedded-reaction-icon">{icon}</span><span class="embedded-reaction-preview" popover="manual"><span class="embedded-reaction-preview-icon">{icon}</span><strong>:{name}:</strong></span></span>"#,
+            name = escape_html(&emoji.name)
+        )
+    }
+
+    renderer
+        .highlight
+        .as_ref()
+        .map(|regex| highlight_html(&rendered, regex))
         .unwrap_or(rendered)
 }
 
@@ -387,13 +452,13 @@ fn reaction_html(message: &Message) -> String {
             let reactors = reaction.reactors.iter().map(|reactor| {
                 let picture = avatar_html(&reactor.name, reactor.picture.as_deref(), "reactor-avatar");
                 format!(
-                    r#"<span class="reactor">{picture}<span>{}</span></span>"#,
-                    escape_html(&reactor.name)
+                    r#"<span class="reactor" data-user-id="{}">{picture}<span>{}</span></span>"#,
+                    reactor.id, escape_html(&reactor.name)
                 )
             }).collect::<String>();
             let mine = if reaction.mine { " mine" } else { "" };
             format!(
-                r#"<span class="reaction{mine}" tabindex="0" data-emoji-id="{emoji_id}" data-message-id="{message_id}">{icon} {count}<span class="reactor-popup"><span class="reactor-reaction"><span class="reactor-reaction-icon">{icon}</span><strong>:{name}:</strong></span>{reactors}</span></span>"#,
+                r#"<span class="reaction{mine}" tabindex="0" data-emoji-id="{emoji_id}" data-message-id="{message_id}">{icon} {count}<span class="reactor-popup" popover="manual"><span class="reactor-reaction"><span class="reactor-reaction-icon">{icon}</span><strong>:{name}:</strong></span>{reactors}</span></span>"#,
                 emoji_id = reaction.emoji_id,
                 message_id = message.id,
                 name = escape_html(&reaction.name),
@@ -413,22 +478,23 @@ fn reaction_picker(message: &Message) -> String {
 pub fn message_html(
     message: &Message,
     user: &User,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
     target: bool,
 ) -> String {
-    message_html_inner(message, user, custom_emojis, target, None, false)
+    let renderer = MarkdownRenderer::new(custom_emojis, Some(&user.username), None);
+    message_html_inner(message, user, &renderer, target, false)
 }
 
-pub fn live_message_html(message: &Message, user: &User, custom_emojis: &[Emoji]) -> String {
-    message_html_inner(message, user, custom_emojis, false, None, true)
+pub fn live_message_html(message: &Message, user: &User, custom_emojis: &EmojiCatalog) -> String {
+    let renderer = MarkdownRenderer::new(custom_emojis, Some(&user.username), None);
+    message_html_inner(message, user, &renderer, false, true)
 }
 
 fn message_html_inner(
     message: &Message,
     user: &User,
-    custom_emojis: &[Emoji],
+    renderer: &MarkdownRenderer<'_>,
     target: bool,
-    highlight: Option<(&str, &str)>,
     new_message: bool,
 ) -> String {
     let picture = avatar_html(
@@ -474,12 +540,7 @@ fn message_html_inner(
             name = escape_html(&message.author_name)
         ),
         created = escape_html(&message.created_at),
-        body = markdown_to_html(
-            &message.content,
-            custom_emojis,
-            highlight,
-            Some(&user.username),
-        ),
+        body = markdown_to_html(&message.content, renderer),
         attachments = attachments,
         reactions = reaction_html(message)
     )
@@ -517,7 +578,7 @@ fn message_attachments(message: &Message) -> String {
 
 fn older_sentinel(thread_id: i64, before: Option<i64>) -> String {
     before.map(|id| format!(
-        r#"<div id="older-messages" class="history-sentinel" hx-get="/threads/{thread_id}/messages?before={id}" hx-trigger="intersect once" hx-swap="outerHTML"></div>"#
+        r#"<div id="older-messages" class="history-sentinel older-history-sentinel" hx-get="/threads/{thread_id}/messages?before={id}" hx-trigger="intersect once" hx-swap="outerHTML"></div>"#
     )).unwrap_or_default()
 }
 
@@ -537,7 +598,7 @@ pub fn render_chat(
     threads: &[Thread],
     messages: &[Message],
     target: Option<i64>,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
     users: &[User],
     last_read: i64,
 ) -> String {
@@ -567,7 +628,7 @@ pub fn render_chat_layout(
     threads: &[Thread],
     messages: &[Message],
     target: Option<i64>,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
     users: &[User],
     last_read: i64,
 ) -> String {
@@ -586,14 +647,16 @@ pub fn render_chat_layout(
     )
     .unwrap_or_else(|_| "[]".into());
     let composer_picture = avatar_html(&user.name, user.picture.as_deref(), "composer-picture");
+    let renderer = MarkdownRenderer::new(custom_emojis, Some(&user.username), None);
     let message_html = messages
         .iter()
         .map(|message| {
-            let rendered = message_html(
+            let rendered = message_html_inner(
                 message,
                 user,
-                custom_emojis,
+                &renderer,
                 target == Some(message.id),
+                false,
             );
             if last_read > 0
                 && last_read == message.id
@@ -621,6 +684,7 @@ pub fn render_chat_layout(
             .collect::<Vec<_>>()
             .join(","),
         user_id = user.id,
+        user_admin = user.role == "admin",
         target_id = target.map(|id| id.to_string()).unwrap_or_default(),
         at_latest = if target.is_none() { "true" } else { "false" },
         messages = message_html,
@@ -635,11 +699,12 @@ pub fn render_newer(
     thread_id: i64,
     messages: &[Message],
     user: &User,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
 ) -> String {
+    let renderer = MarkdownRenderer::new(custom_emojis, Some(&user.username), None);
     let html = messages
         .iter()
-        .map(|m| message_html(m, user, custom_emojis, false))
+        .map(|m| message_html_inner(m, user, &renderer, false, false))
         .collect::<String>();
     format!(
         "{html}{}",
@@ -651,11 +716,12 @@ pub fn render_older(
     thread_id: i64,
     messages: &[Message],
     user: &User,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
 ) -> String {
+    let renderer = MarkdownRenderer::new(custom_emojis, Some(&user.username), None);
     let html = messages
         .iter()
-        .map(|m| message_html(m, user, custom_emojis, false))
+        .map(|m| message_html_inner(m, user, &renderer, false, false))
         .collect::<String>();
     format!(
         "{}{html}",
@@ -804,8 +870,10 @@ pub fn render_search_results(
     results: &[SearchResult],
     query: &str,
     user: &User,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
 ) -> String {
+    let renderer =
+        MarkdownRenderer::new(custom_emojis, Some(&user.username), Some((query, "regex")));
     results
         .iter()
         .map(|result| {
@@ -818,7 +886,7 @@ pub fn render_search_results(
                 picture = avatar_html(&message.author_name, message.author_picture.as_deref(), "message-avatar-image"),
                 author = escape_html(&message.author_name),
                 time = escape_html(&message.created_at),
-                body = markdown_to_html(&message.content, custom_emojis, Some((query, "regex")), Some(&user.username)),
+                body = markdown_to_html(&message.content, &renderer),
                 attachments = message_attachments(message),
                 reactions = reaction_html(message)
             )
@@ -912,7 +980,7 @@ pub struct SearchRenderContext<'a> {
     pub from: &'a str,
     pub to: &'a str,
     pub preset: &'a str,
-    pub custom_emojis: &'a [Emoji],
+    pub custom_emojis: &'a EmojiCatalog,
     pub users: &'a [User],
     pub threads: &'a [Thread],
     pub selected_users: Option<&'a [i64]>,
@@ -925,19 +993,16 @@ pub fn render_search_rows(
     results: &[SearchResult],
     query: &str,
     user: &User,
-    custom_emojis: &[Emoji],
+    custom_emojis: &EmojiCatalog,
     next_offset: i64,
     has_more: bool,
 ) -> String {
+    let renderer =
+        MarkdownRenderer::new(custom_emojis, Some(&user.username), Some((query, "regex")));
     let mut output = results
         .iter()
         .map(|result| {
-            let content = markdown_to_html(
-                &result.message.content,
-                custom_emojis,
-                Some((query, "regex")),
-                Some(&user.username),
-            );
+            let content = markdown_to_html(&result.message.content, &renderer);
             format!(
                 r#"<tr><td><a href="/threads/{thread_id}?message={id}">{thread}</a></td><td>{date}</td><td>{author}</td><td class="body search-message-cell">{content}<a class="search-result-link" href="/threads/{thread_id}?message={id}" aria-label="Open message in {thread}"></a></td></tr>"#,
                 thread_id = result.thread_id,
@@ -962,11 +1027,112 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thread_actions_render_accessible_icons_for_both_mute_states() {
+        let mut thread = Thread {
+            id: 1,
+            name: "Birds".into(),
+            parent_id: None,
+            unread: false,
+            unread_count: 0,
+            muted: false,
+            tagged: false,
+            archived: false,
+            last_message_id: 0,
+        };
+        let unmuted = render_thread_list(&[thread.clone()], 1);
+        assert!(unmuted.contains(r#"aria-label="Mute thread""#));
+        assert!(unmuted.contains(r#"<path d="M15 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"></path>"#));
+        assert!(unmuted.contains(r#"aria-label="Archive thread""#));
+        assert!(unmuted.contains(r#"aria-label="Rename thread""#));
+        assert!(unmuted.contains(r#"aria-label="Create child thread""#));
+
+        thread.muted = true;
+        let muted = render_thread_list(&[thread.clone()], 1);
+        assert!(muted.contains(r#"aria-label="Unmute thread""#));
+        assert!(muted.contains(r#"<path d="m15 9 6 6m0-6-6 6"></path>"#));
+
+        thread.archived = true;
+        let archived = render_thread_list(&[thread], 1);
+        assert!(archived.contains(r#"aria-label="Unarchive thread""#));
+    }
+
+    #[test]
     fn fenced_code_blocks_are_highlighted() {
-        let rendered = markdown_to_html("```rust\nfn main() {}\n```", &[], None, None);
+        let emojis = EmojiCatalog::new(vec![]).unwrap();
+        let renderer = MarkdownRenderer::new(&emojis, None, None);
+        let rendered = markdown_to_html("```rust\nfn main() {}\n```", &renderer);
         assert!(rendered.contains("code-highlight"));
         assert!(rendered.contains("language-rust"));
         assert!(rendered.contains("class=\"source rust\""));
+    }
+
+    #[test]
+    fn reaction_shortcodes_render_previews_but_not_inside_code() {
+        let emojis = EmojiCatalog::new(vec![
+            Emoji {
+                id: 1,
+                name: "party".into(),
+                unicode: Some("🎉".into()),
+                filename: None,
+            },
+            Emoji {
+                id: 2,
+                name: "dance".into(),
+                unicode: None,
+                filename: Some("dance.gif".into()),
+            },
+        ])
+        .unwrap();
+        let renderer = MarkdownRenderer::new(&emojis, None, None);
+        let rendered = markdown_to_html(":party: :dance:\n\n`:party:`", &renderer);
+        assert!(rendered.contains("class=\"embedded-reaction\""));
+        assert!(rendered.contains("class=\"embedded-reaction-preview\""));
+        assert!(rendered.contains("/uploads/reactions/dance.gif"));
+        assert!(rendered.contains("<code>:party:</code>"));
+    }
+
+    #[test]
+    fn shared_renderer_preserves_mentions_reactions_and_search_highlights() {
+        let emojis = EmojiCatalog::new(vec![Emoji {
+            id: 1,
+            name: "party".into(),
+            unicode: Some("🎉".into()),
+            filename: None,
+        }])
+        .unwrap();
+        let renderer = MarkdownRenderer::new(&emojis, Some("wren"), Some(("bird", "regex")));
+        for content in ["@wren :party: bird", "bird @wren :party:"] {
+            let rendered = markdown_to_html(content, &renderer);
+            assert!(rendered.contains(r#"<span class="tagged-mention">@wren</span>"#));
+            assert!(rendered.contains(r#"aria-label="Reaction :party:""#));
+            assert!(rendered.contains("<mark>bird</mark>"));
+        }
+    }
+
+    #[test]
+    fn edit_fragment_listens_for_saved_message() {
+        let user = User {
+            id: 2,
+            name: "Wren".into(),
+            username: "wren".into(),
+            email: String::new(),
+            password_hash: String::new(),
+            picture: None,
+            role: "standard".into(),
+        };
+        let message = Message {
+            id: 42,
+            author_id: Some(user.id),
+            author_name: user.name.clone(),
+            author_picture: None,
+            created_at: String::new(),
+            content: "Hello".into(),
+            attachments: vec![],
+            reactions: vec![],
+        };
+        let fragment = render_edit_fragment(&user, &message);
+        assert!(fragment.contains(r#"sse-swap="replace-message-42""#));
+        assert!(fragment.contains(r#"hx-swap="outerHTML""#));
     }
 
     #[test]
@@ -995,11 +1161,12 @@ mod tests {
                 reactions: vec![],
             },
         };
-        let quick = render_search_results(&[result.clone()], "birds", &user, &[]);
+        let emojis = EmojiCatalog::new(vec![]).unwrap();
+        let quick = render_search_results(&[result.clone()], "birds", &user, &emojis);
         assert_eq!(quick.matches("2024-03-31 12:30:00").count(), 1);
         assert!(quick.contains(r#"class="search-result-link" href="/threads/7?message=42""#));
         assert!(!quick.contains("message-actions"));
-        let rows = render_search_rows(&[result], "birds", &user, &[], 50, false);
+        let rows = render_search_rows(&[result], "birds", &user, &emojis, 50, false);
         assert!(rows.contains(r#"<td>Wren</td><td class="body search-message-cell">"#));
         assert!(rows.contains(r#"class="search-result-link" href="/threads/7?message=42""#));
         assert!(!rows.contains("search-result-open"));

@@ -14,20 +14,37 @@
     >{tagged}<span class="thread-name">{name}</span>{unread}</a
   ><span class="thread-actions">
     <form action="/threads/{id}/mute" method="post">
-      <button title="{mute_title}">{mute_icon}</button>
+      <button title="{mute_title}" aria-label="{mute_title}">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M11 5 6 9H3v6h3l5 4V5Z"></path>
+          {mute_icon}
+        </svg>
+      </button>
     </form>
     <form action="/threads/{id}/archive" method="post">
-      <button title="Archive thread" aria-label="Archive thread">▣</button>
+      <button title="Archive thread" aria-label="Archive thread">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 4h18v4H3zM5 8v12h14V8M12 11v6m-3-3 3 3 3-3"></path>
+        </svg>
+      </button>
     </form>
     <details class="thread-popover">
-      <summary title="Rename thread">✎</summary>
+      <summary title="Rename thread" aria-label="Rename thread">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m4 20 4-.8L19 8.2a2.1 2.1 0 0 0-3-3L5 16.2 4 20ZM14.5 6.7l3 3"></path>
+        </svg>
+      </summary>
       <form action="/threads/{id}/rename" method="post">
         <input name="name" required maxlength="100" value="{name}" aria-label="Thread name" />
         <button>Rename thread</button>
       </form>
     </details>
     <details class="thread-popover">
-      <summary title="Create child thread">+</summary>
+      <summary title="Create child thread" aria-label="Create child thread">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 5v14M5 12h14"></path>
+        </svg>
+      </summary>
       <form action="/threads" method="post">
         <input name="name" required maxlength="100" placeholder="Thread name" />
         <input type="hidden" name="parent" value="{id}" /><button>Create thread</button>

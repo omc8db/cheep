@@ -3,6 +3,7 @@ mod auth;
 mod chat;
 mod db;
 mod html;
+mod notifications;
 mod reactions;
 mod search;
 mod upload;
@@ -13,17 +14,17 @@ use std::{
     error::Error,
     net::SocketAddr,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
     time::Instant,
 };
 
 use axum::{
     Router,
-    extract::Request,
+    extract::{DefaultBodyLimit, Request},
     http::{StatusCode, header},
     middleware,
     response::{IntoResponse, Redirect, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use rusqlite::Connection;
 use tokio::{net::TcpListener, sync::broadcast};
@@ -41,19 +42,25 @@ type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
 #[derive(Clone)]
 pub struct AppState {
     db: Arc<Mutex<Connection>>,
+    emoji_catalog: Arc<RwLock<Arc<reactions::EmojiCatalog>>>,
     messages: broadcast::Sender<LiveMessage>,
     thread_updates: broadcast::Sender<ThreadUpdate>,
     upload_dir: PathBuf,
-    max_upload_bytes: usize,
     secure_cookies: bool,
     server_name: String,
     login_attempts: Arc<Mutex<LoginAttempts>>,
     dummy_password_hash: String,
+    active_threads: Arc<Mutex<HashMap<(i64, i64), usize>>>,
+    vapid_private_key: String,
+    vapid_public_key: String,
+    vapid_subject: String,
+    web_push_client: web_push::IsahcWebPushClient,
 }
 
 #[derive(Clone)]
 pub struct LiveMessage {
     pub thread_id: i64,
+    pub message_id: i64,
     pub event: String,
     pub data: String,
 }
@@ -62,6 +69,61 @@ pub struct LiveMessage {
 pub enum ThreadUpdate {
     Reload,
     Activity { thread_id: i64, author_id: i64 },
+}
+
+pub struct ThreadPresence {
+    state: AppState,
+    user_id: i64,
+    thread_id: i64,
+}
+
+impl Drop for ThreadPresence {
+    fn drop(&mut self) {
+        let Ok(mut active) = self.state.active_threads.lock() else {
+            eprintln!("thread presence lock poisoned");
+            return;
+        };
+        let key = (self.user_id, self.thread_id);
+        if let Some(count) = active.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                active.remove(&key);
+            }
+        }
+    }
+}
+
+impl AppState {
+    pub fn emoji_catalog(&self) -> Result<Arc<reactions::EmojiCatalog>, AppError> {
+        self.emoji_catalog
+            .read()
+            .map(|catalog| Arc::clone(&catalog))
+            .map_err(|_| AppError::internal("emoji catalog lock poisoned"))
+    }
+
+    pub fn track_thread(
+        &self,
+        user_id: i64,
+        thread_id: i64,
+    ) -> Result<Arc<ThreadPresence>, AppError> {
+        let mut active = self
+            .active_threads
+            .lock()
+            .map_err(|_| AppError::internal("thread presence lock poisoned"))?;
+        *active.entry((user_id, thread_id)).or_default() += 1;
+        drop(active);
+        Ok(Arc::new(ThreadPresence {
+            state: self.clone(),
+            user_id,
+            thread_id,
+        }))
+    }
+
+    pub fn is_thread_active(&self, user_id: i64, thread_id: i64) -> bool {
+        self.active_threads
+            .lock()
+            .is_ok_and(|active| active.contains_key(&(user_id, thread_id)))
+    }
 }
 
 #[derive(Debug)]
@@ -184,7 +246,7 @@ async fn licenses() -> impl IntoResponse {
 }
 
 async fn favicon() -> Redirect {
-    Redirect::temporary("/licenses.txt")
+    Redirect::temporary("/icon.svg")
 }
 
 async fn request_logger(request: Request, next: middleware::Next) -> Response {
@@ -210,10 +272,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let upload_dir = env::var_os("CHEEP_UPLOADS_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("uploads"));
-    let max_upload_bytes = env::var("CHEEP_MAX_UPLOAD_BYTES")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(25 * 1024 * 1024);
     let secure_cookies = env::var("CHEEP_SECURE_COOKIES")
         .ok()
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
@@ -239,19 +297,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
     {
         db::seed_test_database(&db)?;
     }
+    let web_push = db::load_web_push_config(&db)?;
+    let vapid_public_key = notifications::derive_vapid_public_key(&web_push.private_key)
+        .map_err(|error| format!("invalid stored VAPID private key: {error}"))?;
+    let emoji_catalog = reactions::EmojiCatalog::new(db::load_emojis(&db)?)?;
     let (messages, _) = broadcast::channel(128);
     let (thread_updates, _) = broadcast::channel(128);
     let state = AppState {
         db: Arc::new(Mutex::new(db)),
+        emoji_catalog: Arc::new(RwLock::new(Arc::new(emoji_catalog))),
         messages,
         thread_updates,
         upload_dir: upload_dir.clone(),
-        max_upload_bytes,
         secure_cookies,
         server_name,
         login_attempts: Arc::new(Mutex::new(HashMap::new())),
         dummy_password_hash: auth::hash_password("dummy password for absent accounts")
             .map_err(|_| "could not initialize login verification")?,
+        active_threads: Arc::new(Mutex::new(HashMap::new())),
+        vapid_public_key,
+        vapid_private_key: web_push.private_key,
+        vapid_subject: format!("mailto:{}", web_push.admin_email),
+        web_push_client: web_push::IsahcWebPushClient::new()
+            .map_err(|_| "could not initialize web push client")?,
     };
 
     let app = Router::new()
@@ -266,25 +334,45 @@ async fn main() -> Result<(), Box<dyn Error>> {
         )
         .route("/logout", post(auth::logout))
         .route("/settings", get(auth::settings))
-        .route("/settings/profile", post(auth::update_profile))
+        .route(
+            "/settings/profile",
+            post(auth::update_profile).layer(DefaultBodyLimit::disable()),
+        )
         .route("/settings/password", post(auth::change_password))
         .route("/users", get(admin::users))
         .route("/users/{id}/kick", post(admin::kick))
         .route("/users/{id}/role", post(admin::set_role))
-        .route("/reactions", get(reactions::page).post(reactions::upload))
+        .route(
+            "/reactions",
+            get(reactions::page)
+                .post(reactions::upload)
+                .layer(DefaultBodyLimit::disable()),
+        )
         .route("/emoji-catalog", get(reactions::catalog))
         .route("/reactions/{id}/delete", post(reactions::delete))
         .route("/threads", post(chat::create_thread))
         .route("/threads/{id}", get(chat::thread_page))
         .route(
             "/threads/{id}/messages",
-            get(chat::older_messages).post(chat::create_message),
+            get(chat::older_messages)
+                .post(chat::create_message)
+                .layer(DefaultBodyLimit::disable()),
         )
         .route("/events", get(chat::events))
+        .route("/push/config", get(notifications::config))
+        .route("/push/subscribe", post(notifications::subscribe))
+        .route("/push/unsubscribe", post(notifications::unsubscribe))
+        .route("/manifest.webmanifest", get(notifications::manifest))
+        .route("/service-worker.js", get(notifications::service_worker))
+        .route("/icon.svg", get(notifications::icon))
         .route("/messages/{id}/edit", get(chat::edit_page))
         .route("/messages/{id}", post(chat::edit_message))
         .route("/messages/{id}/delete", post(chat::delete_message))
         .route("/messages/{id}/react", post(chat::react))
+        .route(
+            "/messages/{id}/reactions/{emoji_id}",
+            delete(chat::remove_reaction),
+        )
         .route("/threads/{id}/mute", post(chat::toggle_mute))
         .route("/threads/{id}/rename", post(chat::rename_thread))
         .route("/threads/{id}/archive", post(chat::toggle_archive))
@@ -327,6 +415,9 @@ mod tests {
             password: "password".into(),
         };
         let conn = db::open_database(&path, Some(&admin)).unwrap();
+        let push_config = db::load_web_push_config(&conn).unwrap();
+        assert_eq!(push_config.admin_email, "admin@example.test");
+        assert!(notifications::derive_vapid_public_key(&push_config.private_key).is_ok());
         let owner = db::find_user_by_email(&conn, "admin@example.test")
             .unwrap()
             .unwrap();
@@ -357,6 +448,17 @@ mod tests {
                 .role,
             "standard"
         );
+        assert_eq!(
+            db::find_user_by_login(&conn, "wren").unwrap().unwrap().id,
+            user_id
+        );
+        assert_eq!(
+            db::find_user_by_login(&conn, "wren@example.test")
+                .unwrap()
+                .unwrap()
+                .id,
+            user_id
+        );
         assert!(db::find_active_invite(&conn, &invite).unwrap().is_none());
         assert!(
             db::register_from_invite(
@@ -378,6 +480,10 @@ mod tests {
         assert!(db::set_user_role(&conn, owner.id, user_id, "admin").unwrap());
         drop(conn);
         let conn = db::open_database(&path, None).unwrap();
+        assert_eq!(
+            db::load_web_push_config(&conn).unwrap().private_key,
+            push_config.private_key
+        );
         assert_eq!(
             db::load_message(&conn, owner.id, welcome_id)
                 .unwrap()
@@ -490,9 +596,10 @@ mod tests {
 
     #[test]
     fn reaction_json_deserializes() {
-        let json = r#"[{"emoji_id":951,"name":"rocket","unicode":"🚀","filename":null,"count":1,"reactors":[{"name":"Admin Sparrow","picture":"https://i.pravatar.cc/128?img=1"}],"mine":true}]"#;
+        let json = r#"[{"emoji_id":951,"name":"rocket","unicode":"🚀","filename":null,"count":1,"reactors":[{"id":2,"name":"Admin Sparrow","picture":"https://i.pravatar.cc/128?img=1"}],"mine":true}]"#;
         let reactions: Vec<db::Reaction> = serde_json::from_str(json).unwrap();
         assert!(reactions[0].mine);
+        assert_eq!(reactions[0].reactors[0].id, 2);
         assert_eq!(reactions[0].reactors[0].name, "Admin Sparrow");
     }
 }

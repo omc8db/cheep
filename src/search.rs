@@ -122,6 +122,7 @@ fn search_regex(
                         'count', reaction_counts.count,
                         'reactors', (
                             SELECT json_group_array(json_object(
+                                'id', users.id,
                                 'name', users.name,
                                 'picture', users.picture
                             ))
@@ -207,7 +208,7 @@ pub async fn search(
         0,
     )
     .await?;
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let custom_emojis = state.emoji_catalog()?;
     let users = db_call(&state, db::load_users).await?;
     let user_id = user.id;
     let threads = db_call(&state, move |db| db::load_threads(db, user_id)).await?;
@@ -266,7 +267,7 @@ pub async fn search_results(
         query.offset.unwrap_or(0).max(0),
     )
     .await?;
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let custom_emojis = state.emoji_catalog()?;
     let body = if quick {
         html::render_search_results(&results, &q, &user, &custom_emojis)
     } else {
@@ -375,7 +376,9 @@ mod tests {
              INSERT INTO messages VALUES
                  (1, 1, 1, '2024-03-02 12:00:00', 'later', '[]', NULL),
                  (2, 1, 1, '2024-03-01 12:00:00', 'earlier', '[]', NULL),
-                 (3, 1, 1, '2024-03-03 00:00:00', 'outside', '[]', NULL);",
+                 (3, 1, 1, '2024-03-03 00:00:00', 'outside', '[]', NULL);
+             INSERT INTO emojis VALUES (1, 'bird', '🐦', NULL);
+             INSERT INTO reactions VALUES (1, 1, 1);",
         )
         .unwrap();
         let results = search_regex(
@@ -394,5 +397,6 @@ mod tests {
             results.iter().map(|result| result.id).collect::<Vec<_>>(),
             vec![1, 2]
         );
+        assert_eq!(results[0].message.reactions[0].reactors[0].id, 1);
     }
 }

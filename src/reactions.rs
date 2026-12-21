@@ -1,3 +1,8 @@
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+};
+
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
@@ -9,6 +14,70 @@ use crate::{
     AppError, AppState, auth::current_user, db, db_call, html, upload::save_reaction_emoji,
 };
 
+pub struct EmojiCatalog {
+    names: HashMap<String, db::Emoji>,
+    json: String,
+    etag: String,
+}
+
+impl EmojiCatalog {
+    pub fn new(emojis: Vec<db::Emoji>) -> Result<Self, serde_json::Error> {
+        let json = serde_json::to_string(&emojis)?;
+        let hash = json.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        Ok(Self {
+            names: emojis
+                .into_iter()
+                .map(|emoji| (emoji.name.clone(), emoji))
+                .collect(),
+            json,
+            etag: format!("\"{hash:016x}\""),
+        })
+    }
+
+    pub fn find(&self, name: &str) -> Option<&db::Emoji> {
+        self.names.get(name)
+    }
+}
+
+fn change_catalog<T>(
+    db: &rusqlite::Connection,
+    catalog: &RwLock<Arc<EmojiCatalog>>,
+    change: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+) -> Result<T, AppError> {
+    let mut current = catalog
+        .write()
+        .map_err(|_| AppError::internal("emoji catalog lock poisoned"))?;
+    let transaction = db.unchecked_transaction().map_err(AppError::database)?;
+    let result = change(&transaction).map_err(AppError::database)?;
+    let emojis = db::load_emojis(&transaction).map_err(AppError::database)?;
+    let next = EmojiCatalog::new(emojis).map_err(|error| {
+        eprintln!("could not serialize emoji catalog: {error}");
+        AppError::internal("could not serialize emoji catalog")
+    })?;
+    transaction.commit().map_err(AppError::database)?;
+    *current = Arc::new(next);
+    Ok(result)
+}
+
+async fn update_catalog<T, F>(state: &AppState, change: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
+{
+    let db = Arc::clone(&state.db);
+    let catalog = Arc::clone(&state.emoji_catalog);
+    tokio::task::spawn_blocking(move || {
+        let db = db
+            .lock()
+            .map_err(|_| AppError::internal("database lock poisoned"))?;
+        change_catalog(&db, &catalog, change)
+    })
+    .await
+    .map_err(AppError::task)?
+}
+
 pub async fn catalog(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -16,22 +85,14 @@ pub async fn catalog(
     if current_user(&state, &headers).await?.is_none() {
         return Err(AppError::unauthorized());
     }
-    let emojis = db_call(&state, db::load_emojis).await?;
-    let json = serde_json::to_string(&emojis).map_err(|error| {
-        eprintln!("could not serialize emoji catalog: {error}");
-        AppError::internal("could not serialize emoji catalog")
-    })?;
-    let hash = json.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-    });
-    let etag = format!("\"{hash:016x}\"");
+    let catalog = state.emoji_catalog()?;
     let not_modified = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
             value.split(',').any(|tag| {
                 let tag = tag.trim();
-                tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag
+                tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == catalog.etag
             })
         });
     let response_headers = [
@@ -40,12 +101,12 @@ pub async fn catalog(
             "application/json; charset=utf-8".to_owned(),
         ),
         (header::CACHE_CONTROL, "private, no-cache".to_owned()),
-        (header::ETAG, etag),
+        (header::ETAG, catalog.etag.clone()),
     ];
     Ok(if not_modified {
         (StatusCode::NOT_MODIFIED, response_headers, "").into_response()
     } else {
-        (StatusCode::OK, response_headers, json).into_response()
+        (StatusCode::OK, response_headers, catalog.json.clone()).into_response()
     })
 }
 
@@ -110,7 +171,7 @@ pub async fn upload(
             .map_err(AppError::task)?
             .map_err(|_| AppError::bad_request("invalid emoji image"))?;
     let name_owned = name.to_owned();
-    db_call(&state, move |db| {
+    update_catalog(&state, move |db| {
         db::create_custom_emoji(db, &name_owned, &filename)
     })
     .await?;
@@ -125,10 +186,54 @@ pub async fn delete(
     let Some(_) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    let filename = db_call(&state, move |db| db::delete_custom_emoji(db, emoji_id)).await?;
+    let filename = update_catalog(&state, move |db| db::delete_custom_emoji(db, emoji_id)).await?;
     if let Some(filename) = filename {
         let path = state.upload_dir.join("reactions").join(filename);
         let _ = tokio::fs::remove_file(path).await;
     }
     Ok(Redirect::to("/reactions").into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_tracks_custom_reaction_changes_and_failed_updates() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE emojis (id INTEGER PRIMARY KEY, name TEXT UNIQUE, unicode TEXT, filename TEXT);
+             INSERT INTO emojis VALUES (1, 'bird', '🐦', NULL);",
+        )
+        .unwrap();
+        let initial = Arc::new(EmojiCatalog::new(db::load_emojis(&db).unwrap()).unwrap());
+        let catalog = RwLock::new(Arc::clone(&initial));
+
+        let id = change_catalog(&db, &catalog, |db| {
+            db::create_custom_emoji(db, "party", "party.png")
+        })
+        .unwrap();
+        let added = Arc::clone(&catalog.read().unwrap());
+        assert!(initial.find("party").is_none());
+        assert_eq!(
+            added.find("party").unwrap().filename.as_deref(),
+            Some("party.png")
+        );
+        assert_ne!(initial.etag, added.etag);
+        assert!(added.json.contains("\"name\":\"party\""));
+
+        assert!(
+            change_catalog(&db, &catalog, |db| {
+                db::create_custom_emoji(db, "party", "duplicate.png")
+            })
+            .is_err()
+        );
+        assert!(Arc::ptr_eq(&added, &catalog.read().unwrap()));
+
+        change_catalog(&db, &catalog, |db| db::delete_custom_emoji(db, id)).unwrap();
+        let deleted = catalog.read().unwrap();
+        assert!(deleted.find("party").is_none());
+        assert!(deleted.find("bird").is_some());
+        assert_eq!(deleted.etag, initial.etag);
+    }
 }

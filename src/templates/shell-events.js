@@ -1,10 +1,10 @@
 const activeEventSources=new Set();
 let messageScrollTop=0;
 let messageNearBottom=true;
-let olderScrollHeight=0;
-let olderScrollTop=0;
 let preservedAnchor=null;
 let preservedAnchorOffset=0;
+const historyScrollStates=new WeakMap();
+let mentionDecorationScheduled=false;
 
 function currentLayout(){
   return document.getElementById('layout');
@@ -129,12 +129,10 @@ function initializeInvite(){
   output.querySelector('.invite-qr').src=
     `/invites/${encodeURIComponent(code)}/qr?base=${encodeURIComponent(origin)}`;
   output.querySelector('.copy-invite').addEventListener('click',async()=>{
-    try{
-      await navigator.clipboard.writeText(url);
+    if(await copyText(url)){
       showToast('invite link copied to clipboard');
-    }catch(error){
-      console.error('Could not copy invite link',error);
-      showToast('could not copy invite link');
+    }else{
+      window.prompt('Copy this invite link:',url);
     }
   });
 }
@@ -176,6 +174,77 @@ function preserveMessageViewport(){
   messageScrollTop=pane.scrollTop;
 }
 
+function scheduleMentionDecoration(){
+  if(mentionDecorationScheduled)return;
+  mentionDecorationScheduled=true;
+  requestAnimationFrame(()=>{
+    mentionDecorationScheduled=false;
+    if(typeof decorateMentions==='function')decorateMentions(currentLayout());
+  });
+}
+
+function initializeHistoryScroll(pane){
+  const state={touching:false,lastScroll:0,timer:null,pending:null};
+  historyScrollStates.set(pane,state);
+  const activity=()=>{
+    state.lastScroll=performance.now();
+    scheduleOlderSwap(pane,state);
+  };
+  pane.addEventListener('touchstart',()=>{
+    state.touching=true;
+    clearTimeout(state.timer);
+  },{passive:true});
+  const endTouch=event=>{
+    state.touching=event.touches?.length>0;
+    activity();
+  };
+  pane.addEventListener('touchend',endTouch,{passive:true});
+  pane.addEventListener('touchcancel',endTouch,{passive:true});
+  pane.addEventListener('scroll',activity,{passive:true});
+}
+
+function scheduleOlderSwap(pane,state){
+  clearTimeout(state.timer);
+  if(!state.pending||state.touching)return;
+  const delay=Math.max(0,50-(performance.now()-state.lastScroll));
+  state.timer=setTimeout(()=>{
+    if(!state.pending||state.touching)return;
+    const {target,html}=state.pending;
+    state.pending=null;
+    if(!pane.isConnected||!target.isConnected)return;
+    const anchor=firstVisibleMessage(pane);
+    const scrollTop=pane.scrollTop;
+    const scrollHeight=pane.scrollHeight;
+    htmx.swap(target,html,{swapStyle:'outerHTML',settleDelay:20},{eventInfo:{target}});
+    const element=anchor?document.getElementById(anchor.id):null;
+    if(element&&pane.contains(element)){
+      const offset=element.getBoundingClientRect().top-pane.getBoundingClientRect().top;
+      pane.scrollTop=Math.max(0,pane.scrollTop+offset-anchor.offset);
+    }else{
+      pane.scrollTop=Math.max(0,scrollTop+pane.scrollHeight-scrollHeight);
+    }
+    updateJumpToLatest();
+  },delay);
+}
+
+async function queueOlderSwap(pane,target,html){
+  const state=historyScrollStates.get(pane);
+  if(!state)throw new Error('History scrolling was not initialized');
+  const fragment=new DOMParser().parseFromString(html,'text/html');
+  const images=[...fragment.querySelectorAll('.attachment img,.body img')];
+  if(images.length){
+    const loading=images.map(element=>{
+      const image=new Image();
+      image.src=element.src;
+      return image.decode().catch(error=>console.warn('Could not preload history image',error));
+    });
+    await Promise.race([Promise.all(loading),new Promise(resolve=>setTimeout(resolve,2500))]);
+  }
+  if(!pane.isConnected||!target.isConnected)return;
+  state.pending={target,html};
+  scheduleOlderSwap(pane,state);
+}
+
 function showToast(message){
   let region=document.querySelector('.toast-region');
   if(!region){
@@ -192,6 +261,34 @@ function showToast(message){
   setTimeout(()=>toast.remove(),2200);
 }
 
+async function copyText(text){
+  if(navigator.clipboard?.writeText){
+    try{
+      await navigator.clipboard.writeText(text);
+      return true;
+    }catch(error){
+      console.warn('Clipboard access failed; trying the copy fallback',error);
+    }
+  }
+  const field=document.createElement('textarea');
+  field.value=text;
+  field.readOnly=true;
+  field.style.position='fixed';
+  field.style.left='-9999px';
+  document.body.append(field);
+  field.select();
+  field.setSelectionRange(0,field.value.length);
+  let copied=false;
+  try{
+    copied=document.execCommand('copy');
+  }catch(error){
+    console.warn('Copy fallback failed',error);
+  }finally{
+    field.remove();
+  }
+  return copied;
+}
+
 function showUndoBanner(pending){
   const remaining=Math.max(0,Math.ceil((pending.expiresAt-Date.now())/1000));
   if(!remaining)return;
@@ -199,22 +296,27 @@ function showUndoBanner(pending){
   if(!banner){
     banner=document.createElement('div');
     banner.className='undo-banner';
-    banner.innerHTML='<span></span><button type="button">Undo</button><span class="undo-seconds"></span>';
+    banner.innerHTML='<span></span><button type="button" class="undo-action">Undo</button><span class="undo-seconds"></span><button type="button" class="undo-dismiss" aria-label="Dismiss undo banner">×</button>';
     document.body.append(banner);
   }
   banner.querySelector('span').textContent=`${pending.label} hidden`;
   const update=()=>{
     const seconds=Math.max(0,Math.ceil((pending.expiresAt-Date.now())/1000));
     banner.querySelector('.undo-seconds').textContent=`${seconds}s`;
-    if(!seconds){banner.remove();sessionStorage.removeItem('cheep:undo');}
+    if(!seconds)dismiss();
+  };
+  const timer=setInterval(update,1000);
+  const dismiss=()=>{
+    clearInterval(timer);
+    banner.remove();
+    sessionStorage.removeItem('cheep:undo');
   };
   update();
-  const timer=setInterval(update,1000);
-  banner.querySelector('button').onclick=async()=>{
+  banner.querySelector('.undo-dismiss').onclick=dismiss;
+  banner.querySelector('.undo-action').onclick=async()=>{
     const response=await fetch(`/undo/${pending.kind}/${pending.id}`,{method:'POST'});
     if(response.ok){
-      clearInterval(timer);
-      sessionStorage.removeItem('cheep:undo');
+      dismiss();
       location.reload();
     }
   };
@@ -252,6 +354,7 @@ function initializeChat(layout){
   layout.dataset.chatInitialized='true';
   const pane=layout.querySelector('#messages');
   if(!pane)return;
+  initializeHistoryScroll(pane);
   const restore=()=>{
     if(scrollTargetIntoView(layout))return;
     if(layout.dataset.atLatest==='true'){
@@ -266,7 +369,7 @@ function initializeChat(layout){
       pane.scrollTop=pane.scrollHeight;
     }
   };
-  requestAnimationFrame(()=>requestAnimationFrame(restore));
+  restore();
   if(layout.dataset.targetMessage){
     setTimeout(()=>delete layout.dataset.targetMessage,1200);
   }
@@ -356,8 +459,11 @@ document.addEventListener('htmx:beforeSwap',event=>{
     messageScrollTop=pane.scrollTop;
     messageNearBottom=pane.scrollHeight-pane.scrollTop-pane.clientHeight<48;
   }else if(pane&&target?.id==='older-messages'){
-    olderScrollHeight=pane.scrollHeight;
-    olderScrollTop=pane.scrollTop;
+    event.detail.shouldSwap=false;
+    queueOlderSwap(pane,target,event.detail.serverResponse).catch(error=>{
+      console.error('Could not display older messages',error);
+      showToast('Could not display older messages. Reload to try again.');
+    });
   }else if(target?.closest?.('.message')&&pane){
     preserveMessageViewport();
   }
@@ -365,6 +471,10 @@ document.addEventListener('htmx:beforeSwap',event=>{
 document.addEventListener('htmx:afterSwap',event=>{
   const target=event.detail?.target||event.target;
   const pane=document.getElementById('messages');
+  if(target?.id==='older-messages'){
+    scheduleMentionDecoration();
+    return;
+  }
   if(target?.id==='layout'){
     initComposer(currentLayout());
     initializeChat(currentLayout());
@@ -378,8 +488,6 @@ document.addEventListener('htmx:afterSwap',event=>{
     }else{
       pane.scrollTop=messageScrollTop;
     }
-  }else if(pane&&target?.id==='older-messages'){
-    pane.scrollTop=olderScrollTop+pane.scrollHeight-olderScrollHeight;
   }else if(pane&&target?.id==='newer-messages'){
     if(!pane.querySelector('#newer-messages')){
       currentLayout().dataset.atLatest='true';
@@ -394,7 +502,7 @@ document.addEventListener('htmx:afterSwap',event=>{
     }
     preservedAnchor=null;
   }
-  if(pane)decorateMentions(pane);
+  if(pane)scheduleMentionDecoration();
   updateJumpToLatest(currentLayout());
   target?.querySelectorAll?.('.reaction').forEach(reaction=>{
     reaction.classList.remove('bump');
@@ -402,12 +510,16 @@ document.addEventListener('htmx:afterSwap',event=>{
     reaction.classList.add('bump');
   });
 });
-document.addEventListener('htmx:afterSettle',()=>{
+document.addEventListener('htmx:afterSettle',event=>{
+  if(event.detail?.target?.id==='older-messages'){
+    scheduleMentionDecoration();
+    return;
+  }
   const layout=currentLayout();
   initComposer(layout);
   initializeChat(layout);
   initializeArchived(layout);
-  if(typeof decorateMentions==='function')decorateMentions(layout);
+  scheduleMentionDecoration();
 });
 document.addEventListener('click',async event=>{
   const button=event.target.closest('.copy-link');
@@ -415,24 +527,398 @@ document.addEventListener('click',async event=>{
   const url=new URL(location.href);
   url.search='';
   url.searchParams.set('message',button.dataset.messageId);
-  try{
-    await navigator.clipboard.writeText(url.href);
-    showToast('link copied to clipboard');
-  }catch(error){
-    console.error('Could not copy message link',error);
-    showToast('could not copy link');
+  const status=button.closest('.message-details')?.querySelector('.message-details-status');
+  if(await copyText(url.href)){
+    if(status)status.textContent='Link copied to clipboard.';
+    else showToast('link copied to clipboard');
+  }else if(status){
+    const field=document.createElement('input');
+    field.type='text';
+    field.readOnly=true;
+    field.value=url.href;
+    field.setAttribute('aria-label','Message link to copy');
+    status.replaceChildren(document.createTextNode('Copy this link: '),field);
+    field.focus();
+    field.select();
+    field.setSelectionRange(0,field.value.length);
+  }else{
+    window.prompt('Copy this message link:',url.href);
   }
 });
 window.addEventListener('beforeunload',()=>{
   for(const source of activeEventSources)source.close();
   activeEventSources.clear();
 });
+document.addEventListener('click',event=>{
+  const search=event.target.closest('.mobile-search-toggle,.chat-mobile-search-toggle');
+  const rewind=event.target.closest('.rewind-toggle');
+  if(!event.target.closest('.header-search,.chat-mobile-search-toggle')){
+    document.querySelector('.header-search')?.classList.remove('mobile-search-open');
+    document.querySelectorAll('.mobile-search-toggle,.chat-mobile-search-toggle').forEach(button=>{
+      button.setAttribute('aria-expanded','false');
+    });
+  }
+  if(!event.target.closest('.rewind-form')){
+    document.querySelectorAll('.rewind-form.open').forEach(form=>{
+      form.classList.remove('open');
+      form.querySelector('.rewind-toggle')?.setAttribute('aria-expanded','false');
+    });
+  }
+  if(search){
+    const header=document.querySelector('.header-search');
+    const open=header.classList.toggle('mobile-search-open');
+    search.setAttribute('aria-expanded',String(open));
+    document.querySelectorAll('.mobile-search-toggle,.chat-mobile-search-toggle').forEach(button=>{
+      button.setAttribute('aria-expanded',String(open));
+    });
+    if(open)header.querySelector('.quick-search input')?.focus();
+  }
+  if(rewind){
+    const form=rewind.closest('.rewind-form');
+    const open=form.classList.toggle('open');
+    rewind.setAttribute('aria-expanded',String(open));
+    if(open)form.querySelector('input[type=date]')?.focus();
+  }
+});
+let messageDetails;
+let detailMessageId;
+let detailReactionId;
+let pendingDetailReactionId;
+let detailRemoval;
+
+function showMessageDetailsCatalogError(picker,error){
+  console.error('Could not load emoji catalog',error);
+  if(!picker.isConnected)return;
+  const status=picker.querySelector('.reaction-status');
+  status.textContent='Could not load reactions. ';
+  const retry=document.createElement('button');
+  retry.type='button';
+  retry.textContent='Retry';
+  retry.addEventListener('click',()=>loadMessageDetailsChoices(picker));
+  status.append(retry);
+}
+
+function loadMessageDetailsChoices(picker){
+  picker.querySelector('.reaction-status').textContent='Loading reactions…';
+  loadEmojiCatalog().then(catalog=>{
+    if(!picker.isConnected)return;
+    picker.querySelector('.reaction-status').textContent='';
+    renderReactionChoices(picker,catalog,picker.querySelector('input').value);
+  }).catch(error=>showMessageDetailsCatalogError(picker,error));
+}
+
+function messageDetailsReactionAdded(picker,id){
+  if(!messageDetails?.open||!picker.isConnected)return;
+  pendingDetailReactionId=String(id);
+  const message=document.getElementById(detailMessageId);
+  if(message?.querySelector(`.reaction[data-emoji-id="${pendingDetailReactionId}"]`)){
+    renderMessageDetails(message);
+  }else{
+    picker.querySelector('.reaction-status').textContent='Reaction added. Updating…';
+  }
+}
+
+function renderMessageDetails(message){
+  const content=messageDetails.querySelector('.message-details-message');
+  const avatar=message.querySelector('.message-avatar').cloneNode(true);
+  const main=document.createElement('div');
+  main.className='message-main';
+  const author=message.querySelector('.author').cloneNode(true);
+  const username=author.querySelector('.username');
+  if(username)username.replaceWith(document.createTextNode(username.textContent));
+  const body=message.querySelector('.body').cloneNode(true);
+  body.querySelectorAll('[popover]').forEach(popup=>popup.remove());
+  main.append(author,body);
+  message.querySelectorAll('.message-main > .attachment').forEach(attachment=>main.append(attachment.cloneNode(true)));
+  content.replaceChildren(avatar,main);
+
+  const actions=messageDetails.querySelector('.message-details-actions');
+  actions.replaceChildren();
+  const layout=currentLayout();
+  const messageId=message.id.replace(/^message-/,'');
+  const own=message.dataset.authorId===layout.dataset.userId;
+  if(own){
+    const edit=document.createElement('a');
+    edit.href=`/messages/${messageId}/edit`;
+    edit.setAttribute('hx-get',edit.getAttribute('href'));
+    edit.setAttribute('hx-target',`#${message.id}`);
+    edit.setAttribute('hx-swap','outerHTML');
+    edit.setAttribute('aria-label','Edit message');
+    edit.textContent='Edit';
+    actions.append(edit);
+  }
+  if(own||layout.dataset.userAdmin==='true'){
+    const form=document.createElement('form');
+    form.action=`/messages/${messageId}/delete`;
+    form.method='post';
+    const button=document.createElement('button');
+    button.type='submit';
+    button.title='Delete message';
+    button.setAttribute('aria-label','Delete message');
+    button.textContent='Delete';
+    form.append(button);
+    actions.append(form);
+  }
+  const copy=document.createElement('button');
+  copy.type='button';
+  copy.className='copy-link';
+  copy.dataset.messageId=messageId;
+  copy.setAttribute('aria-label','Copy message link');
+  copy.textContent='Copy link';
+  actions.append(copy);
+  htmx.process(actions);
+
+  const tabs=messageDetails.querySelector('.message-details-tabs');
+  const reactors=messageDetails.querySelector('.message-details-reactors');
+  const reactions=[...message.querySelectorAll('.reactions > .reaction')];
+  if(pendingDetailReactionId&&reactions.some(reaction=>reaction.dataset.emojiId===pendingDetailReactionId)){
+    detailReactionId=pendingDetailReactionId;
+    pendingDetailReactionId=undefined;
+  }
+  if(detailReactionId!=='add'&&!reactions.some(reaction=>reaction.dataset.emojiId===detailReactionId)){
+    detailReactionId=reactions[0]?.dataset.emojiId||'add';
+  }
+  tabs.replaceChildren();
+  if(detailReactionId!=='add')reactors.replaceChildren();
+  for(const reaction of reactions){
+    const popup=reaction.querySelector('.reactor-popup');
+    const name=popup.querySelector('.reactor-reaction strong').textContent;
+    const selected=reaction.dataset.emojiId===detailReactionId;
+    const tab=document.createElement('button');
+    tab.type='button';
+    tab.setAttribute('role','tab');
+    tab.setAttribute('aria-selected',String(selected));
+    tab.setAttribute('aria-controls','message-details-reactors');
+    tab.setAttribute('aria-label',`${name} ${popup.querySelectorAll('.reactor').length}`);
+    tab.id=`message-details-tab-${reaction.dataset.emojiId}`;
+    tab.tabIndex=selected?0:-1;
+    tab.dataset.emojiId=reaction.dataset.emojiId;
+    tab.append(popup.querySelector('.reactor-reaction-icon').cloneNode(true));
+    tab.append(document.createTextNode(` ${popup.querySelectorAll('.reactor').length}`));
+    tabs.append(tab);
+    if(selected){
+      popup.querySelectorAll('.reactor').forEach(reactor=>{
+        const row=reactor.cloneNode(true);
+        if(reactor.dataset.userId===currentLayout()?.dataset.userId){
+          const remove=document.createElement('button');
+          remove.type='button';
+          remove.className='message-details-remove-reaction';
+          remove.dataset.emojiId=reaction.dataset.emojiId;
+          remove.setAttribute('aria-label',`Remove your ${name} reaction`);
+          remove.title=`Remove your ${name} reaction`;
+          remove.textContent='×';
+          remove.disabled=detailRemoval?.messageId===detailMessageId&&detailRemoval.emojiId===reaction.dataset.emojiId;
+          row.append(remove);
+        }
+        reactors.append(row);
+      });
+      reactors.setAttribute('aria-labelledby',tab.id);
+    }
+  }
+  const add=document.createElement('button');
+  add.type='button';
+  add.id='message-details-tab-add';
+  add.dataset.emojiId='add';
+  add.setAttribute('role','tab');
+  add.setAttribute('aria-selected',String(detailReactionId==='add'));
+  add.setAttribute('aria-controls','message-details-reactors');
+  add.setAttribute('aria-label','Add reaction');
+  add.tabIndex=detailReactionId==='add'?0:-1;
+  add.textContent='+';
+  tabs.append(add);
+  if(detailReactionId==='add'){
+    reactors.setAttribute('aria-labelledby',add.id);
+    if(!reactors.querySelector('.message-details-picker')){
+      const picker=document.createElement('div');
+      picker.className='message-details-picker';
+      picker.dataset.messageId=message.id.replace(/^message-/,'');
+      picker.innerHTML='<input type="search" placeholder="Find a reaction" aria-label="Find a reaction" autocomplete="off"><div class="reaction-status" role="status"></div><div class="reaction-options"></div>';
+      reactors.replaceChildren(picker);
+      loadMessageDetailsChoices(picker);
+    }else{
+      updateMessageDetailsChoices(reactors.querySelector('.message-details-picker'));
+    }
+  }
+}
+
+function openMessageDetails(message){
+  if(!messageDetails){
+    messageDetails=document.createElement('dialog');
+    messageDetails.className='message-details';
+    messageDetails.setAttribute('aria-label','Message details');
+    messageDetails.innerHTML='<div class="message-details-header"><h2>Message details</h2><button type="button" class="message-details-close">Close</button></div><div class="message-details-message"></div><div class="message-details-actions"></div><div class="message-details-tabs" role="tablist" aria-label="Reactions"></div><div class="message-details-status" role="status"></div><div id="message-details-reactors" class="message-details-reactors" role="tabpanel"></div>';
+    document.body.append(messageDetails);
+    messageDetails.querySelector('.message-details-close').addEventListener('click',()=>messageDetails.close());
+    messageDetails.querySelector('.message-details-actions').addEventListener('click',event=>{
+      if(event.target.closest('a[hx-get]'))messageDetails.close();
+    });
+    messageDetails.querySelector('.message-details-reactors').addEventListener('click',async event=>{
+      const button=event.target.closest('.message-details-remove-reaction');
+      if(!button||detailRemoval)return;
+      const operation={messageId:detailMessageId,emojiId:button.dataset.emojiId};
+      detailRemoval=operation;
+      button.disabled=true;
+      const status=messageDetails.querySelector('.message-details-status');
+      status.textContent='Removing reaction…';
+      try{
+        const messageId=operation.messageId.replace(/^message-/,'');
+        const response=await fetch(`/messages/${messageId}/reactions/${operation.emojiId}`,{
+          method:'DELETE',redirect:'error'
+        });
+        if(!response.ok)throw new Error(`Reaction removal failed: ${response.status}`);
+        if(messageDetails.open&&detailMessageId===operation.messageId)status.textContent='';
+      }catch(error){
+        console.error('Could not remove reaction',error);
+        if(messageDetails.open&&detailMessageId===operation.messageId){
+          status.textContent='Could not remove reaction. Please try again.';
+        }else{
+          showToast('could not remove reaction');
+        }
+      }finally{
+        detailRemoval=null;
+        if(messageDetails.open&&detailMessageId===operation.messageId){
+          const active=messageDetails.querySelector('.message-details-remove-reaction');
+          if(active)active.disabled=false;
+        }
+      }
+    });
+    messageDetails.addEventListener('keydown',event=>{
+      if(event.key==='Escape'){
+        event.preventDefault();
+        messageDetails.close();
+      }
+    });
+    messageDetails.querySelector('.message-details-tabs').addEventListener('click',event=>{
+      const tab=event.target.closest('[role=tab]');
+      if(!tab)return;
+      if(!detailRemoval)messageDetails.querySelector('.message-details-status').textContent='';
+      pendingDetailReactionId=undefined;
+      detailReactionId=tab.dataset.emojiId;
+      renderMessageDetails(document.getElementById(detailMessageId));
+      messageDetails.querySelector('[aria-selected=true]').focus();
+    });
+    messageDetails.querySelector('.message-details-tabs').addEventListener('keydown',event=>{
+      if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
+      const tabs=[...messageDetails.querySelectorAll('[role=tab]')];
+      const current=tabs.indexOf(document.activeElement);
+      if(current<0)return;
+      event.preventDefault();
+      const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:
+        (current+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;
+      tabs[next].click();
+    });
+  }
+  detailMessageId=message.id;
+  detailReactionId=undefined;
+  pendingDetailReactionId=undefined;
+  messageDetails.querySelector('.message-details-status').textContent='';
+  renderMessageDetails(message);
+  messageDetails.showModal();
+}
+
+document.addEventListener('click',event=>{
+  if(!matchMedia('(max-width: 47.99rem)').matches||messageDetails?.open)return;
+  const button=event.target.closest('.message-details-button');
+  const message=event.target.closest('#messages .message');
+  if(!button&&(!message||event.target.closest('a,button,summary,input,textarea,select,video,.reaction,.embedded-reaction')||!getSelection().isCollapsed))return;
+  if(message?.id)openMessageDetails(message);
+});
+document.addEventListener('htmx:afterSettle',event=>{
+  if(!messageDetails?.open)return;
+  const message=document.getElementById(detailMessageId);
+  const target=event.detail?.target||event.target;
+  if(target?.id!==detailMessageId&&!target?.contains?.(message))return;
+  if(message)renderMessageDetails(message);
+  else messageDetails.close();
+});
+function showReactionPreview(target){
+  const popup=target?.querySelector(':scope > .reactor-popup,:scope > .embedded-reaction-preview');
+  if(!popup)return;
+  if(!popup.matches(':popover-open'))popup.showPopover();
+  requestAnimationFrame(()=>{
+    const anchor=target.getBoundingClientRect();
+    const bounds=popup.getBoundingClientRect();
+    popup.style.inset='auto';
+    popup.style.margin='0';
+    popup.style.left=Math.max(8,Math.min(anchor.left+(anchor.width-bounds.width)/2,innerWidth-bounds.width-8))+'px';
+    popup.style.top=(anchor.top>=bounds.height+8?anchor.top-bounds.height-8:anchor.bottom+8)+'px';
+  });
+}
+function hideReactionPreview(target){
+  const popup=target?.querySelector(':scope > .reactor-popup,:scope > .embedded-reaction-preview');
+  if(popup?.matches(':popover-open')&&!target.matches(':focus'))popup.hidePopover();
+}
+document.addEventListener('pointerover',event=>showReactionPreview(event.target.closest('.reaction,.embedded-reaction')));
+document.addEventListener('pointerout',event=>{
+  const target=event.target.closest('.reaction,.embedded-reaction');
+  if(target&&!target.contains(event.relatedTarget))hideReactionPreview(target);
+});
+document.addEventListener('focusin',event=>showReactionPreview(event.target.closest('.reaction,.embedded-reaction')));
+document.addEventListener('focusout',event=>{
+  const target=event.target.closest('.reaction,.embedded-reaction');
+  if(target&&!target.contains(event.relatedTarget))hideReactionPreview(target);
+});
+if('serviceWorker' in navigator){
+  window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(error=>{
+    console.warn('Could not register service worker',error);
+  }));
+}
+async function initializePushSettings(){
+  const section=document.querySelector('.push-settings');
+  if(!section||!('PushManager' in window))return;
+  const button=section.querySelector('.push-toggle');
+  const status=section.querySelector('.push-status');
+  const configResponse=await fetch('/push/config');
+  if(!configResponse.ok)return;
+  const {publicKey}=await configResponse.json();
+  const registration=await navigator.serviceWorker.ready;
+  const refresh=async()=>{
+    const subscription=await registration.pushManager.getSubscription();
+    button.textContent=subscription?'Disable notifications':'Enable notifications';
+    button.dataset.enabled=String(Boolean(subscription));
+  };
+  section.hidden=false;
+  await refresh();
+  button.addEventListener('click',async()=>{
+    button.disabled=true;
+    try{
+      const existing=await registration.pushManager.getSubscription();
+      if(existing){
+        await fetch('/push/unsubscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(existing.toJSON())});
+        await existing.unsubscribe();
+        status.textContent='Notifications disabled.';
+      }else{
+        const permission=await Notification.requestPermission();
+        if(permission!=='granted'){
+          status.textContent='Notification permission was not granted.';
+          return;
+        }
+        const padding='='.repeat((4-publicKey.length%4)%4);
+        const bytes=Uint8Array.from(atob((publicKey+padding).replace(/-/g,'+').replace(/_/g,'/')),character=>character.charCodeAt(0));
+        const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+        const response=await fetch('/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(subscription.toJSON())});
+        if(!response.ok)throw new Error(`Subscription failed: ${response.status}`);
+        status.textContent='Notifications enabled.';
+      }
+      await refresh();
+    }catch(error){
+      console.error('Could not update push notifications',error);
+      status.textContent='Could not update push notifications.';
+    }finally{
+      button.disabled=false;
+    }
+  });
+}
 initComposer(currentLayout());
 initializeChat(currentLayout());
 if(typeof decorateMentions==='function')decorateMentions(currentLayout());
 initializeTheme();
 initializeSearchFilters();
 initializeInvite();
+initializePushSettings().catch(error=>{
+  console.error('Could not initialize push notifications',error);
+  document.querySelector('.push-status')?.replaceChildren(document.createTextNode('Could not check push notifications.'));
+});
 try{
   const pending=JSON.parse(sessionStorage.getItem('cheep:undo')||'null');
   if(pending)showUndoBanner(pending);

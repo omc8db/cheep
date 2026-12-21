@@ -9,15 +9,15 @@ use axum::{
         sse::{Event, KeepAlive},
     },
 };
-use axum_extra::extract::Multipart;
+use axum_extra::extract::{Multipart, multipart::MultipartError};
 use serde::Deserialize;
 use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 
 use crate::{
     AppError, AppState, LiveMessage,
     auth::current_user,
-    db, db_call, html,
-    upload::{IncomingUpload, delete_uploads, save_uploads},
+    db, db_call, html, notifications,
+    upload::{delete_uploads, save_uploads},
 };
 
 #[derive(Deserialize)]
@@ -62,6 +62,7 @@ pub struct EditForm {
 pub fn broadcast_system_message(state: &AppState, message_id: i64) {
     let _ = state.messages.send(LiveMessage {
         thread_id: 1,
+        message_id,
         event: "system-message".into(),
         data: message_id.to_string(),
     });
@@ -71,49 +72,55 @@ pub fn broadcast_system_message(state: &AppState, message_id: i64) {
     });
 }
 
-async fn parse_message_multipart(
-    state: &AppState,
-    mut multipart: Multipart,
-) -> Result<(String, Vec<IncomingUpload>), AppError> {
-    let mut message = None;
-    let mut uploads = Vec::new();
-    let mut total_bytes = 0usize;
+fn multipart_error(error: MultipartError) -> AppError {
+    let status = error.status();
+    eprintln!("multipart error: {error}");
+    AppError {
+        status,
+        message: if status == StatusCode::PAYLOAD_TOO_LARGE {
+            "upload is too large"
+        } else {
+            "invalid multipart request"
+        }
+        .into(),
+    }
+}
 
-    while let Some(field) = multipart
-        .next_field()
+async fn discard_failed_upload(state: &AppState, message_id: i64) -> Result<(), AppError> {
+    let result = db_call(state, move |db| db::delete_message(db, message_id)).await;
+    delete_uploads(&state.upload_dir, message_id);
+    result
+}
+
+async fn parse_message_multipart(
+    upload_dir: &std::path::Path,
+    mut multipart: Multipart,
+) -> Result<(String, crate::upload::IncomingUploads), AppError> {
+    let mut message = None;
+    let mut uploads = crate::upload::IncomingUploads::new(upload_dir)
         .await
-        .map_err(|_| AppError::bad_request("invalid form"))?
-    {
+        .map_err(|error| {
+            eprintln!("could not create temporary upload directory: {error}");
+            AppError::internal("could not save uploads")
+        })?;
+
+    while let Some(field) = multipart.next_field().await.map_err(multipart_error)? {
         let field_name = field.name().unwrap_or_default().to_owned();
         if field_name == "message" {
-            message = Some(
-                field
-                    .text()
-                    .await
-                    .map_err(|_| AppError::bad_request("invalid message"))?,
-            );
+            message = Some(field.text().await.map_err(multipart_error)?);
         } else if field_name == "files" {
             let original_name = field.file_name().unwrap_or("upload").to_owned();
             let content_type = field
                 .content_type()
                 .unwrap_or("application/octet-stream")
                 .to_owned();
-            let bytes = field
-                .bytes()
+            uploads
+                .add(field, original_name, content_type)
                 .await
-                .map_err(|_| AppError::bad_request("invalid upload"))?
-                .to_vec();
-            total_bytes = total_bytes.saturating_add(bytes.len());
-            if total_bytes > state.max_upload_bytes {
-                return Err(AppError::bad_request("upload is too large"));
-            }
-            if !bytes.is_empty() {
-                uploads.push(IncomingUpload {
-                    bytes,
-                    original_name,
-                    content_type,
-                });
-            }
+                .map_err(|error| {
+                    eprintln!("could not stream upload: {error}");
+                    AppError::internal("could not save upload")
+                })?;
         }
     }
 
@@ -157,7 +164,7 @@ pub async fn thread_page(
         db::last_seen_message_id(db, user.id, thread_id)
     })
     .await?;
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let custom_emojis = state.emoji_catalog()?;
     let users = db_call(&state, db::load_users).await?;
     if let Some(latest) = messages.last() {
         let latest_id = latest.id;
@@ -251,16 +258,20 @@ pub async fn create_message(
     multipart: Multipart,
 ) -> Result<Response, AppError> {
     let Some(user) = current_user(&state, &headers).await? else {
+        if headers.contains_key("hx-request") {
+            return Err(AppError::unauthorized());
+        }
         return Ok(Redirect::to("/").into_response());
     };
     let thread = db_call(&state, move |db| db::find_thread(db, thread_id)).await?;
-    if thread.is_none() {
+    let Some(thread) = thread else {
         return Err(AppError::not_found());
-    }
+    };
 
-    let (content, uploads) = parse_message_multipart(&state, multipart).await?;
+    let (content, uploads) = parse_message_multipart(&state.upload_dir, multipart).await?;
+    let saved_content = content.clone();
     let message_id = db_call(&state, move |db| {
-        db::insert_message(db, thread_id, user.id, &content)
+        db::insert_message(db, thread_id, user.id, &saved_content)
     })
     .await?;
 
@@ -270,10 +281,19 @@ pub async fn create_message(
             .await
         {
             Ok(Ok(attachments)) => attachments,
-            Ok(Err(_)) | Err(_) => {
-                let _ = db_call(&state, move |db| db::delete_message(db, message_id)).await;
-                delete_uploads(&state.upload_dir, message_id);
+            Ok(Err(error)) => {
+                discard_failed_upload(&state, message_id).await?;
+                eprintln!("could not save uploads: {error}");
+                if error == "invalid image" {
+                    return Err(AppError::bad_request(
+                        "Unsupported or invalid image. Use JPEG, PNG, GIF or WebP.",
+                    ));
+                }
                 return Err(AppError::internal("could not save uploads"));
+            }
+            Err(error) => {
+                discard_failed_upload(&state, message_id).await?;
+                return Err(AppError::task(error));
             }
         };
 
@@ -282,8 +302,7 @@ pub async fn create_message(
     })
     .await
     {
-        let _ = db_call(&state, move |db| db::delete_message(db, message_id)).await;
-        delete_uploads(&state.upload_dir, message_id);
+        discard_failed_upload(&state, message_id).await?;
         return Err(error);
     }
 
@@ -291,10 +310,11 @@ pub async fn create_message(
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let custom_emojis = state.emoji_catalog()?;
     let fragment = html::live_message_html(&message, &user, &custom_emojis);
     let _ = state.messages.send(LiveMessage {
         thread_id,
+        message_id,
         event: "message".into(),
         data: fragment,
     });
@@ -302,6 +322,15 @@ pub async fn create_message(
         thread_id,
         author_id: user.id,
     });
+    tokio::spawn(notifications::notify_mentions(
+        state.clone(),
+        content,
+        thread_id,
+        message_id,
+        user.id,
+        user.name.clone(),
+        thread.name,
+    ));
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -331,7 +360,7 @@ pub async fn older_messages(
     } else {
         return Err(AppError::bad_request("message cursor required"));
     };
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let custom_emojis = state.emoji_catalog()?;
     let html = if query.before.is_some() {
         html::render_older(thread_id, &messages, &user, &custom_emojis)
     } else {
@@ -397,10 +426,11 @@ pub async fn edit_message(
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
+    let custom_emojis = state.emoji_catalog()?;
     let fragment = html::message_html(&message, &user, &custom_emojis, false);
     let _ = state.messages.send(LiveMessage {
         thread_id,
+        message_id,
         event: format!("replace-message-{message_id}"),
         data: fragment,
     });
@@ -488,18 +518,49 @@ pub async fn react(
         db::toggle_reaction(db, message_id, user.id, form.emoji_id)
     })
     .await?;
-    let message = db_call(&state, move |db| db::load_message(db, user.id, message_id)).await?;
+    broadcast_reaction_update(&state, &user, thread_id, message_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub async fn remove_reaction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((message_id, emoji_id)): Path<(i64, i64)>,
+) -> Result<Response, AppError> {
+    let Some(user) = current_user(&state, &headers).await? else {
+        return Ok(Redirect::to("/").into_response());
+    };
+    let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
+        .await?
+        .ok_or_else(AppError::not_found)?;
+    db_call(&state, move |db| {
+        db::remove_reaction(db, message_id, user.id, emoji_id)
+    })
+    .await?;
+    broadcast_reaction_update(&state, &user, thread_id, message_id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn broadcast_reaction_update(
+    state: &AppState,
+    user: &db::User,
+    thread_id: i64,
+    message_id: i64,
+) -> Result<(), AppError> {
+    let user_id = user.id;
+    let message = db_call(state, move |db| db::load_message(db, user_id, message_id)).await?;
     let Some(message) = message else {
         return Err(AppError::internal("message was not saved"));
     };
-    let custom_emojis = db_call(&state, db::load_custom_emojis).await?;
-    let fragment = html::message_html(&message, &user, &custom_emojis, false);
+    let custom_emojis = state.emoji_catalog()?;
+    let fragment = html::message_html(&message, user, &custom_emojis, false);
     let _ = state.messages.send(LiveMessage {
         thread_id,
+        message_id,
         event: format!("replace-message-{message_id}"),
         data: fragment,
     });
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(())
 }
 
 pub async fn toggle_mute(
@@ -583,11 +644,14 @@ pub async fn events(
         return Err(AppError::unauthorized());
     };
     let thread_id = query.thread_id;
+    let presence = state.track_thread(user.id, thread_id)?;
     let message_receiver = state.messages.subscribe();
     let message_state = state.clone();
     let message_user = user.clone();
+    let message_presence = presence.clone();
     let message_stream = BroadcastStream::new(message_receiver)
         .then(move |result| {
+            let _presence = message_presence.clone();
             let state = message_state.clone();
             let user = message_user.clone();
             async move {
@@ -595,20 +659,36 @@ pub async fn events(
                 if message.thread_id != thread_id {
                     return None;
                 }
-                if message.event == "system-message" {
-                    let id = message.data.parse::<i64>().ok()?;
-                    let result = db_call(&state, move |db| {
-                        Ok((
-                            db::load_message(db, user.id, id)?,
-                            db::load_custom_emojis(db)?,
-                        ))
+                if message.event == "message" || message.event == "system-message" {
+                    let message_id = message.message_id;
+                    if db_call(&state, move |db| {
+                        db::mark_seen(db, user.id, thread_id, message_id)
                     })
-                    .await;
+                    .await
+                    .is_err()
+                    {
+                        eprintln!(
+                            "could not mark live message {message_id} seen in thread {thread_id}"
+                        );
+                    }
+                }
+                if message.event == "system-message" {
+                    let id = message.message_id;
+                    let result = db_call(&state, move |db| db::load_message(db, user.id, id)).await;
                     return match result {
-                        Ok((Some(message), emojis)) => Some(Ok(Event::default()
-                            .event("message")
-                            .data(html::live_message_html(&message, &user, &emojis)))),
-                        Ok((None, _)) => None,
+                        Ok(Some(message)) => match state.emoji_catalog() {
+                            Ok(emojis) => Some(Ok(Event::default()
+                                .event("message")
+                                .data(html::live_message_html(&message, &user, &emojis)))),
+                            Err(error) => {
+                                eprintln!(
+                                    "could not render system message {id}: {}",
+                                    error.message
+                                );
+                                None
+                            }
+                        },
+                        Ok(None) => None,
                         Err(_) => {
                             eprintln!("could not render system message {id}");
                             None
@@ -624,8 +704,10 @@ pub async fn events(
 
     let thread_receiver = state.thread_updates.subscribe();
     let state_for_thread_stream = state.clone();
+    let thread_presence = presence.clone();
     let thread_stream = BroadcastStream::new(thread_receiver)
         .then(move |update| {
+            let _presence = thread_presence.clone();
             let state = state_for_thread_stream.clone();
             async move {
                 match update.ok()? {
@@ -682,4 +764,41 @@ pub async fn events(
             .interval(Duration::from_secs(15))
             .text("keep-alive"),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, extract::FromRequest, http::Request};
+
+    async fn parse_uploads(sizes: &[usize]) -> Result<Vec<u64>, AppError> {
+        let mut body =
+            b"--test\r\nContent-Disposition: form-data; name=\"message\"\r\n\r\nhello\r\n".to_vec();
+        for size in sizes {
+            body.extend_from_slice(b"--test\r\nContent-Disposition: form-data; name=\"files\"; filename=\"photo.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n");
+            body.extend(std::iter::repeat_n(b'x', *size));
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"--test--\r\n");
+        let mut request = Request::builder()
+            .header("content-type", "multipart/form-data; boundary=test")
+            .body(Body::from(body))
+            .unwrap();
+        axum::extract::DefaultBodyLimit::disable().apply(&mut request);
+        let multipart = Multipart::from_request(request, &()).await.unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "cheep-upload-test-{}-{}",
+            std::process::id(),
+            rand::random::<u128>()
+        ));
+        let (_, uploads) = parse_message_multipart(&directory, multipart).await?;
+        Ok(uploads.file_sizes().unwrap())
+    }
+
+    #[tokio::test]
+    async fn message_uploads_are_not_limited_by_axum_or_an_application_cap() {
+        let size = 2 * 1024 * 1024 + 1;
+        let uploads = parse_uploads(&[size, 70 * 1024]).await.unwrap();
+        assert_eq!(uploads, [size as u64, 70 * 1024]);
+    }
 }
