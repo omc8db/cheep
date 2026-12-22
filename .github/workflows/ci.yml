@@ -28,7 +28,9 @@ jobs:
       - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }}
+          date -u +%F > target/${{ matrix.target }}/release/build-date
       - name: Verify binary architecture and glibc interpreter
         run: |
           binary="target/${{ matrix.target }}/release/cheep"
@@ -37,5 +39,68 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: cheep-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/cheep
+          path: |
+            target/${{ matrix.target }}/release/cheep
+            target/${{ matrix.target }}/release/build-date
           if-no-files-found: error
+
+  publish:
+    name: Publish rolling prerelease
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: nightly-release
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cheep-x86_64-unknown-linux-gnu
+          path: artifacts/x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: cheep-aarch64-unknown-linux-gnu
+          path: artifacts/aarch64
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          status=$(curl --silent --show-error \
+            --output "$RUNNER_TEMP/nightly-release.json" --write-out '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/nightly")
+          case "$status" in
+            200)
+              jq -e 'type == "object" and ((.body | type) == "string" or .body == null)' \
+                "$RUNNER_TEMP/nightly-release.json" > /dev/null
+              last_run=$(jq -r '(.body // "") |
+                capture("(?m)^Workflow run: (?<run>[0-9]+)$")? | .run // empty' \
+                "$RUNNER_TEMP/nightly-release.json")
+              if [ -n "$last_run" ] && [ "$last_run" -gt "$RUN_NUMBER" ]; then
+                echo "A newer workflow run has already published the prerelease."
+                exit 0
+              fi
+              ;;
+            404)
+              gh release create nightly --target "$SHA" --title "Build in progress" \
+                --prerelease --notes "Build in progress."
+              ;;
+            *) echo "Failed to fetch nightly release (HTTP $status)" >&2; exit 1 ;;
+          esac
+
+          build_date=$(< artifacts/x86_64/build-date)
+          [[ "$build_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]
+          mv artifacts/x86_64/cheep cheep-x86_64-unknown-linux-gnu
+          mv artifacts/aarch64/cheep cheep-aarch64-unknown-linux-gnu
+          gh release upload nightly --clobber \
+            cheep-x86_64-unknown-linux-gnu cheep-aarch64-unknown-linux-gnu
+          title="Nightly $build_date ${SHA:0:7}"
+          gh release edit nightly --title "$title" --prerelease \
+            --notes "$(printf 'Build for commit %s.\n\nWorkflow run: %s' "$SHA" "$RUN_NUMBER")"
+          git push --force origin "$SHA:refs/tags/nightly"
