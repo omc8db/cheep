@@ -397,6 +397,16 @@ fn seed_standard_emojis(db: &Connection) -> rusqlite::Result<()> {
             statement.execute(params![name, emoji.as_str()])?;
         }
     }
+    // The emojis crate has no entries for the regional indicator letters, since Unicode only
+    // recommends them in flag pairs. Seed them separately so people can spell with reactions.
+    for letter in 'a'..='z' {
+        let indicator = char::from_u32(0x1F1E6 + (letter as u32 - 'a' as u32))
+            .expect("regional indicators are valid chars");
+        statement.execute(params![
+            format!("regional_indicator_{letter}"),
+            indicator.to_string()
+        ])?;
+    }
     Ok(())
 }
 
@@ -1770,6 +1780,32 @@ mod tests {
         )
         .unwrap();
         db.last_insert_rowid()
+    }
+
+    #[test]
+    fn standard_emojis_include_letters_and_numbers() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE emojis (id INTEGER PRIMARY KEY, name TEXT UNIQUE, unicode TEXT, filename TEXT);",
+        )
+        .unwrap();
+        seed_standard_emojis(&db).unwrap();
+        seed_standard_emojis(&db).unwrap();
+        let unicode = |name: &str| -> String {
+            db.query_row("SELECT unicode FROM emojis WHERE name = ?1", [name], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(unicode("regional_indicator_a"), "\u{1F1E6}");
+        assert_eq!(unicode("regional_indicator_z"), "\u{1F1FF}");
+        assert_eq!(unicode("one"), "1\u{FE0F}\u{20E3}");
+        let letters: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM emojis WHERE name LIKE 'regional_indicator_%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(letters, 26);
     }
 
     #[test]

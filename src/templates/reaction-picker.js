@@ -30,9 +30,11 @@ function renderReactionChoices(popup,emojiCatalog,filter=''){
   options.replaceChildren();
   const term=filter.toLowerCase();
   const recent=new Set(recentReactions);
+  // A single letter or digit should surface its letter or keycap emoji first.
+  const exact=e=>Boolean(term)&&(e.name===term||(term.length===1&&(e.name==='regional_indicator_'+term||Boolean(e.unicode?.startsWith(term)))));
   const shown=emojiCatalog
     .filter(e=>e.name.toLowerCase().includes(term)||e.unicode?.includes(term))
-    .sort((a,b)=>Number(Boolean(b.filename))-Number(Boolean(a.filename))||Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
+    .sort((a,b)=>Number(exact(b))-Number(exact(a))||Number(Boolean(b.filename))-Number(Boolean(a.filename))||Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
   for(const emoji of shown.slice(0,100)){
     const button=document.createElement('button');
     button.type='button';button.className='reaction-choice';button.dataset.emojiId=emoji.id;
