@@ -1,4 +1,14 @@
 
+function letterEmojiTile(unicode){
+  const code=unicode?.codePointAt(0);
+  if(!code||unicode.length!==2||code<0x1F1E6||code>0x1F1FF)return null;
+  const tile=document.createElement('span');
+  tile.className='letter-emoji';
+  tile.setAttribute('role','img');
+  tile.textContent=String.fromCharCode(65+code-0x1F1E6);
+  tile.setAttribute('aria-label',tile.textContent);
+  return tile;
+}
 let emojiCatalogPromise;
 function loadEmojiCatalog(){
   if(!emojiCatalogPromise){
@@ -38,7 +48,7 @@ function renderReactionChoices(popup,emojiCatalog,filter=''){
   for(const emoji of shown.slice(0,100)){
     const button=document.createElement('button');
     button.type='button';button.className='reaction-choice';button.dataset.emojiId=emoji.id;
-    if(emoji.unicode){button.append(document.createTextNode(emoji.unicode+' '));}
+    if(emoji.unicode){button.append(letterEmojiTile(emoji.unicode)||document.createTextNode(emoji.unicode),document.createTextNode(' '));}
     else if(emoji.filename){
       const image=document.createElement('img');
       image.src='/uploads/reactions/'+emoji.filename;image.alt='';

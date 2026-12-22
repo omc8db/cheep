@@ -143,7 +143,8 @@ function initComposer(root){
       }else{
         const icon=document.createElement('span');
         icon.className='reaction-composer-icon';
-        icon.textContent=emoji.unicode||'';
+        const tile=typeof letterEmojiTile==='function'&&letterEmojiTile(emoji.unicode);
+        if(tile)icon.append(tile);else icon.textContent=emoji.unicode||'';
         button.append(icon);
       }
       const label=document.createElement('span');
