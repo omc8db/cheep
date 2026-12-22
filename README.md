@@ -8,7 +8,7 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 ## System Requirements
 
 | Active users | RAM* | CPU | Disk** |
-| ---: | | ---: | --- | ---: |
+| ---- | ---- | --- | --- |
 | 5 | 60 MB | 1 core | 30 MB + uploads |
 | 50 | 60–70 MB | 1–2 cores | 300 MB + uploads |
 | 1,000 | 130 MB | 4+ cores | 5 GB + uploads |
