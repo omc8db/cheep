@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use web_push::{
+use sad_web_push::{
     ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPushClient, WebPushMessageBuilder,
 };
 
@@ -58,7 +58,7 @@ const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 
   <circle cx="124" cy="85" r="5" fill="#0f766e"/>
 </svg>"##;
 
-pub fn derive_vapid_public_key(private_key: &str) -> Result<String, web_push::WebPushError> {
+pub fn derive_vapid_public_key(private_key: &str) -> Result<String, sad_web_push::WebPushError> {
     VapidSignatureBuilder::from_base64_no_sub(private_key)
         .map(|builder| URL_SAFE_NO_PAD.encode(builder.get_public_key()))
 }

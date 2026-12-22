@@ -22,7 +22,7 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 - [x] Nesting Threads
 - [x] Unread message indicators and Mentions
 - [ ] User tag groups
-- [ ] Aarch64 cross-compilation
+- [x] Aarch64 cross-compilation
 - [ ] Docker images and release binaries
 - [ ] Benchmarking
 - [x] Push Notifications
@@ -54,9 +54,54 @@ npm run format:templates
 npm run format:templates:check
 ```
 
-The release binary is `target/release/cheep`. 
-This binary is self-contained; all assets are embedded and libraries are static linked.
-You can just copy it and go.
+The release binary is `target/release/cheep`. All HTML, JavaScript, CSS, icons,
+and SQLite code are embedded. Runtime data consists only of the SQLite database
+and the uploads directory.
+
+### Cross-compile for aarch64
+
+The easiest cross-build uses [`cross`](https://github.com/cross-rs/cross), which
+provides the compiler and C toolchain inside a container. Docker or Podman must
+be installed.
+
+```sh
+cargo install cross --locked
+rustup target add aarch64-unknown-linux-gnu
+cross build --locked --release --target aarch64-unknown-linux-gnu
+```
+
+If updating a checkout that previously failed in `build_script_build`, clear
+the cross target first:
+
+```sh
+cross clean --target aarch64-unknown-linux-gnu
+cross build --locked --release --target aarch64-unknown-linux-gnu
+```
+
+The glibc binary is:
+
+```text
+target/aarch64-unknown-linux-gnu/release/cheep
+```
+
+For a static Linux binary with no runtime shared-library dependencies, use the
+musl target:
+
+```sh
+rustup target add aarch64-unknown-linux-musl
+cross build --locked --release --target aarch64-unknown-linux-musl
+```
+
+The static binary is:
+
+```text
+target/aarch64-unknown-linux-musl/release/cheep
+```
+
+Copy the selected binary to the target system and run it from a writable data
+directory. Push Notifications require the operating system's native CA certificate
+store, so a minimal container still needs a CA certificate bundle installed or
+bind-mounted.
 
 ## Run
 

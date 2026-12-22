@@ -49,17 +49,17 @@ fn avatar_html(name: &str, picture: Option<&str>, class: &str) -> String {
 fn shell(title: &str, body: String) -> String {
     let scripts = format!(
         include_str!("templates/shell-scripts.html"),
-        htmx_version = env!("CHEEP_HTMX_VERSION"),
-        sse_version = env!("CHEEP_SSE_VERSION"),
-        composer_version = env!("CHEEP_COMPOSER_VERSION"),
-        shell_version = env!("CHEEP_SHELL_VERSION"),
-        reaction_version = env!("CHEEP_REACTION_VERSION")
+        htmx_version = format!("{:016x}", crate::HTMX_VERSION),
+        sse_version = format!("{:016x}", crate::SSE_VERSION),
+        composer_version = format!("{:016x}", crate::COMPOSER_VERSION),
+        shell_version = format!("{:016x}", crate::SHELL_VERSION),
+        reaction_version = format!("{:016x}", crate::REACTION_VERSION)
     );
     format!(
         include_str!("templates/shell.html"),
         escape_html(title),
         body = body,
-        CSS_URL = format!("/style.css?v={}", env!("CHEEP_CSS_VERSION")),
+        CSS_URL = format!("/style.css?v={:016x}", crate::CSS_VERSION),
         scripts = scripts
     )
 }

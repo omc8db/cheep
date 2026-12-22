@@ -37,6 +37,26 @@ const SHELL_JS: &str = include_str!("templates/shell-events.js");
 const REACTION_JS: &str = include_str!("templates/reaction-picker.js");
 const THIRD_PARTY_LICENSES: &str = include_str!("../static/THIRD_PARTY_LICENSES.txt");
 
+// Asset hashes are computed at compile time, when
+// standardlibrary hash functions are not yet available.
+// Small compile-time implementation of FNV-1a
+const fn asset_hash(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = (hash ^ bytes[index] as u64).wrapping_mul(0x100000001b3);
+        index += 1;
+    }
+    hash
+}
+
+const CSS_VERSION: u64 = asset_hash(CSS.as_bytes());
+const HTMX_VERSION: u64 = asset_hash(HTMX_JS.as_bytes());
+const SSE_VERSION: u64 = asset_hash(SSE_JS.as_bytes());
+const COMPOSER_VERSION: u64 = asset_hash(COMPOSER_JS.as_bytes());
+const SHELL_VERSION: u64 = asset_hash(SHELL_JS.as_bytes());
+const REACTION_VERSION: u64 = asset_hash(REACTION_JS.as_bytes());
+
 type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
 
 #[derive(Clone)]
@@ -54,7 +74,7 @@ pub struct AppState {
     vapid_private_key: String,
     vapid_public_key: String,
     vapid_subject: String,
-    web_push_client: web_push::IsahcWebPushClient,
+    web_push_client: sad_web_push::HyperWebPushClient,
 }
 
 #[derive(Clone)]
@@ -318,8 +338,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         vapid_public_key,
         vapid_private_key: web_push.private_key,
         vapid_subject: format!("mailto:{}", web_push.admin_email),
-        web_push_client: web_push::IsahcWebPushClient::new()
-            .map_err(|_| "could not initialize web push client")?,
+        web_push_client: sad_web_push::HyperWebPushClient::new()?,
     };
 
     let app = Router::new()
