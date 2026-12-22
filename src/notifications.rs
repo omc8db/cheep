@@ -153,7 +153,7 @@ pub async fn notify_mentions(
     };
     let payload = serde_json::to_vec(&serde_json::json!({
         "title": format!("{} mentioned you in #{}", author_name, thread_name),
-        "body": content.chars().take(180).collect::<String>(),
+        "body": mask_spoilers(&content).chars().take(180).collect::<String>(),
         "url": format!("/threads/{thread_id}?message={message_id}"),
         "tag": format!("thread-{thread_id}")
     }))
@@ -223,4 +223,36 @@ pub async fn icon() -> impl IntoResponse {
         ],
         ICON,
     )
+}
+/// Push notifications show plain text, so hide `||spoiler||` contents there.
+fn mask_spoilers(content: &str) -> String {
+    let mut masked = String::with_capacity(content.len());
+    let mut parts = content.split("||");
+    masked.push_str(parts.next().unwrap_or_default());
+    while let Some(inside) = parts.next() {
+        match parts.next() {
+            Some(after) => {
+                masked.push_str("[spoiler]");
+                masked.push_str(after);
+            }
+            None => {
+                masked.push_str("||");
+                masked.push_str(inside);
+            }
+        }
+    }
+    masked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask_spoilers;
+
+    #[test]
+    fn notification_text_hides_spoilers() {
+        assert_eq!(mask_spoilers("he ||dies|| at the end"), "he [spoiler] at the end");
+        assert_eq!(mask_spoilers("||a|| and ||b||"), "[spoiler] and [spoiler]");
+        assert_eq!(mask_spoilers("a || b"), "a || b");
+        assert_eq!(mask_spoilers("plain"), "plain");
+    }
 }
