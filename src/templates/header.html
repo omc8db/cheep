@@ -28,11 +28,18 @@
     </button>
     <details class="header-profile">
       <summary title="Account">{picture}<span>{name}</span></summary>
-      <nav aria-label="Account">
-        <a href="/invite/new">Invite people</a><a href="/settings">Settings</a
-        ><a href="/users">Users</a><a href="/reactions">Custom reactions</a>
-        <form action="/logout" method="post"><button>Log out</button></form>
-      </nav>
+      {account_menu}
     </details>
+  </div>
+  <div class="onboarding-hint" hidden>
+    <button class="onboarding-close" type="button" aria-label="Dismiss setup tips">×</button>
+    <strong>Finish setting up Cheep</strong>
+    <p class="install-copy">Add Cheep to your home screen for a focused app experience.</p>
+    <div class="onboarding-actions">
+      <button class="install-app" type="button" hidden>Install app</button>
+      <button class="push-onboard" type="button">Enable notifications</button>
+      <button class="onboarding-done" type="button">Not now</button>
+    </div>
+    <p class="onboarding-status" role="status"></p>
   </div>
 </header>

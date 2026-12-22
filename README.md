@@ -7,10 +7,18 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 
 ## System Requirements
 
-* 64MB RAM
-* 15MB free disk space + room for image uploads
-* Probably a CPU
-* Reachable public IP if you want to put it on the internet
+| Active users | RAM* | CPU | Disk** |
+| ---: | | ---: | --- | ---: |
+| 5 | 60 MB | 1 core | 30 MB + uploads |
+| 50 | 60–70 MB | 1–2 cores | 300 MB + uploads |
+| 1,000 | 130 MB | 4+ cores | 5 GB + uploads |
+| 10,000 | 750–900 MB | 6+ cores | 50 GB + uploads |
+
+*RSS estimate for this process; if sizing a server or VM double this value to ensure you have enough space for the base OS and filesystem cache. Usage scales with active sessions - estimates are worst case if all users are online concurrently.
+
+**Storage estimates for 1 year assuming average per-user posting rates reported by [slack](https://www.salesforce.com/news/stories/slack-stats/).
+
+see benchmarking.md for methodology
 
 ## Feature Roadmap
 
@@ -31,16 +39,16 @@ squeeze a discord clone. I run a server for my friends on a raspberry pi 4.
 
 ## Build
 
-Requires Rust with Cargo. The UI stylesheet is precompiled with Tailwind CSS,
-embedded in the Rust binary, and served from `/style.css` as a cacheable asset,
-so Tailwind is not needed to run Cheep.
+Requires Rust with Cargo.
 
 ```sh
 cargo build --release
 ```
 
-To rebuild the stylesheet after editing `src/templates/tailwind.css` or the
-HTML templates, install the UI development dependencies and run:
+The UI stylesheet is precompiled with Tailwind CSS.
+Tailwind is not required at build time for rust changes; it is only required if you want to edit the stylesheet (`src/templates/tailwind.css`).
+
+To rebuild the stylesheet after editing, install and run tailwind with:
 
 ```sh
 npm install
@@ -110,17 +118,6 @@ CHEEP_ADMIN_USERNAME=admin CHEEP_ADMIN_EMAIL=admin@example.com \
 CHEEP_ADMIN_PASSWORD='choose-a-password' ./target/release/cheep
 ```
 
-- A new database requires `CHEEP_ADMIN_USERNAME`, `CHEEP_ADMIN_EMAIL` and
-  `CHEEP_ADMIN_PASSWORD` (8–128 bytes); they are not needed on subsequent starts.
-- New accounts require a one-time invite link from an existing member. Invites
-  expire after one week and appear in the top-right account menu.
-- `CHEEP_DB_PATH` defaults to `cheep.sqlite3`.
-- `CHEEP_BIND` defaults to `0.0.0.0:3000`.
-- `CHEEP_UPLOADS_DIR` defaults to `uploads`.
-- `CHEEP_SECURE_COOKIES=true` adds `Secure` to session cookies.
-- `CHEEP_SERVER_NAME` defaults to `Cheep` and controls the name shown on invite
-  signup pages.
-- `CHEEP_SEED_TEST_DB=1` adds a bird-themed demo dataset.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete configuration reference.
 
@@ -145,6 +142,14 @@ cargo test
 ## Is this vibecoded?
 
 Mostly! Extremely cheaply! My budget was ten whole dollars.
+
+The AI received a lot of active and opinionated guidance. 
+All code has been human-reviewed. Many functional first drafts 
+were scrapped and reworked until I was satisfied they were readable, 
+well organized and as simple as possible. The database schema,
+HTTP endpoints, security model and concurrency got very close scrutiny.
+HTML layout, CSS and the small amount of client-side javascript were
+more vibes-based.
 
 If you go in with ten dollars and no supervision your results
 may vary.

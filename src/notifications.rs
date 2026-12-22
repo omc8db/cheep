@@ -9,7 +9,7 @@ use sad_web_push::{
     ContentEncoding, SubscriptionInfo, VapidSignatureBuilder, WebPushClient, WebPushMessageBuilder,
 };
 
-use crate::{AppError, AppState, auth::current_user, db, db_call};
+use crate::{AppError, AppState, auth::current_user, db, db_call, db_write};
 
 const SERVICE_WORKER: &str = r#"
 self.addEventListener('install',event=>{
@@ -91,7 +91,7 @@ pub async fn subscribe(
         eprintln!("could not serialize push subscription: {error}");
         AppError::internal("could not save push subscription")
     })?;
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::save_push_subscription(db, user.id, &subscription.endpoint, &serialized)
     })
     .await?;
@@ -106,7 +106,7 @@ pub async fn unsubscribe(
     let Some(user) = current_user(&state, &headers).await? else {
         return Err(AppError::unauthorized());
     };
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::delete_push_subscription(db, user.id, &subscription.endpoint)
     })
     .await?;
@@ -124,7 +124,7 @@ pub async fn notify_mentions(
 ) {
     let content_for_query = content.clone();
     let recipients = match db_call(&state, move |db| {
-        db::mentioned_user_ids(db, &content_for_query, thread_id, author_id)
+        db::notification_recipient_ids(db, &content_for_query, thread_id, author_id)
     })
     .await
     {
@@ -152,7 +152,7 @@ pub async fn notify_mentions(
         }
     };
     let payload = serde_json::to_vec(&serde_json::json!({
-        "title": format!("{} mentioned you in #{}", author_name, thread_name),
+        "title": format!("{} posted in #{}", author_name, thread_name),
         "body": content.chars().take(180).collect::<String>(),
         "url": format!("/threads/{thread_id}?message={message_id}"),
         "tag": format!("thread-{thread_id}")

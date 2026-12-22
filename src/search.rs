@@ -12,7 +12,7 @@ use crate::{
     AppError, AppState,
     auth::current_user,
     db::{self, SearchResult},
-    db_call, html,
+    db_call, db_search, html,
 };
 
 #[derive(Deserialize)]
@@ -305,7 +305,7 @@ async fn run_search(
     let threads = threads.map(<[i64]>::to_vec);
     let pattern = regex.as_str().to_owned();
     let sort = sort.to_owned();
-    db_call(state, move |db| {
+    db_search(state, move |db| {
         search_regex(
             db,
             &pattern,

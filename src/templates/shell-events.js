@@ -18,15 +18,33 @@ function applyTheme(theme){
     button.textContent=theme==='dark'?'☀':'☾';
     button.setAttribute('aria-label',`Switch to ${theme==='dark'?'light':'dark'} theme`);
   }
+  document.querySelectorAll('.theme-toggle-menu').forEach(menuButton=>{
+    menuButton.textContent=`Switch to ${theme==='dark'?'light':'dark'} theme`;
+  });
 }
 
 function initializeTheme(){
   const saved=localStorage.getItem('cheep:theme');
   applyTheme(saved==='dark'||saved==='light'?saved:'light');
-  document.querySelector('.theme-toggle')?.addEventListener('click',()=>{
+  document.addEventListener('click',event=>{
+    if(!event.target.closest('.theme-toggle,.theme-toggle-menu'))return;
     const theme=document.documentElement.dataset.theme==='dark'?'light':'dark';
     localStorage.setItem('cheep:theme',theme);
     applyTheme(theme);
+  });
+}
+
+function initializeLocalTimes(root=document){
+  root.querySelectorAll('time').forEach(time=>{
+    const raw=time.getAttribute('datetime')||time.textContent.trim();
+    const normalized=/^\d{4}-\d{2}-\d{2}[\s]\d/.test(raw)?raw.replace(' ','T')+'Z':raw;
+    const date=new Date(normalized);
+    if(Number.isNaN(date.valueOf()))return;
+    time.dateTime=date.toISOString();
+    time.textContent=date.toLocaleString([],{
+      year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'
+    });
+    time.title=date.toLocaleString();
   });
 }
 
@@ -387,14 +405,11 @@ function initializeChat(layout){
   },{passive:true});
   layout.querySelector('.mobile-thread-back')?.addEventListener('click',()=>{
     layout.classList.add('mobile-show-threads');
+    layout.querySelector('.mobile-thread-pip')?.classList.remove('activity','mention');
   });
   layout.querySelector('.mobile-thread-close')?.addEventListener('click',()=>{
     layout.classList.remove('mobile-show-threads');
-    layout.classList.add('mobile-entering-thread');
-    setTimeout(()=>layout.classList.remove('mobile-entering-thread'),180);
   });
-  layout.classList.add('mobile-entering-thread');
-  setTimeout(()=>layout.classList.remove('mobile-entering-thread'),180);
   updateJumpToLatest(layout);
   initializeArchived(layout);
 }
@@ -415,7 +430,7 @@ document.addEventListener('htmx:sseOpen',event=>{
 });
 document.addEventListener('htmx:sseMessage',event=>{
   if(event.detail?.type!=='thread-activity')return;
-  const {threadId,authorId,unread,unreadCount,muted,tagged}=JSON.parse(event.detail.data);
+  const {threadId,authorId,unread,unreadCount,muted,notificationPreference,tagged}=JSON.parse(event.detail.data);
   const layout=currentLayout();
   if(!layout||authorId===Number(layout.dataset.userId)||threadId===Number(layout.dataset.threadId))return;
   const row=layout.querySelector(`[data-thread-id="${threadId}"]`);
@@ -440,6 +455,11 @@ document.addEventListener('htmx:sseMessage',event=>{
       badge.textContent=String(unreadCount);
       badge.setAttribute('aria-label',`${unreadCount} unread messages`);
     }
+  }
+  if(!muted&&notificationPreference!==1&&unread){
+    const indicator=layout.querySelector('.mobile-thread-pip');
+    indicator?.classList.add('activity');
+    indicator?.classList.toggle('mention',tagged);
   }
 });
 document.addEventListener('htmx:sseClose',event=>{
@@ -470,6 +490,7 @@ document.addEventListener('htmx:beforeSwap',event=>{
 });
 document.addEventListener('htmx:afterSwap',event=>{
   const target=event.detail?.target||event.target;
+  initializeLocalTimes(target);
   const pane=document.getElementById('messages');
   if(target?.id==='older-messages'){
     scheduleMentionDecoration();
@@ -835,14 +856,7 @@ function showReactionPreview(target){
   const popup=target?.querySelector(':scope > .reactor-popup,:scope > .embedded-reaction-preview');
   if(!popup)return;
   if(!popup.matches(':popover-open'))popup.showPopover();
-  requestAnimationFrame(()=>{
-    const anchor=target.getBoundingClientRect();
-    const bounds=popup.getBoundingClientRect();
-    popup.style.inset='auto';
-    popup.style.margin='0';
-    popup.style.left=Math.max(8,Math.min(anchor.left+(anchor.width-bounds.width)/2,innerWidth-bounds.width-8))+'px';
-    popup.style.top=(anchor.top>=bounds.height+8?anchor.top-bounds.height-8:anchor.bottom+8)+'px';
-  });
+  requestAnimationFrame(()=>positionPopover(popup,target,true));
 }
 function hideReactionPreview(target){
   const popup=target?.querySelector(':scope > .reactor-popup,:scope > .embedded-reaction-preview');
@@ -858,6 +872,136 @@ document.addEventListener('focusout',event=>{
   const target=event.target.closest('.reaction,.embedded-reaction');
   if(target&&!target.contains(event.relatedTarget))hideReactionPreview(target);
 });
+function positionPopover(popup,anchor,center=false){
+  if(!anchor?.isConnected||!popup?.isConnected)return;
+  const viewport=window.visualViewport;
+  const left=viewport?.offsetLeft||0;
+  const top=viewport?.offsetTop||0;
+  const width=viewport?.width||innerWidth;
+  const height=viewport?.height||innerHeight;
+  const box=anchor.getBoundingClientRect();
+  const bounds=popup.getBoundingClientRect();
+  popup.style.inset='auto';
+  popup.style.margin='0';
+  const desiredLeft=center?box.left+(box.width-bounds.width)/2:box.right-bounds.width;
+  popup.style.left=Math.max(left+8,Math.min(desiredLeft,left+width-bounds.width-8))+'px';
+  const desiredTop=box.top-bounds.height-8;
+  popup.style.top=Math.max(top+8,Math.min(desiredTop>=top+8?desiredTop:box.bottom+8,top+height-bounds.height-8))+'px';
+}
+
+function initializeDetailPopovers(){
+  document.querySelectorAll('details').forEach(details=>{
+    if(details.dataset.popupPositioned)return;
+    const panel=details.matches('.header-profile,.new-thread,.thread-popover')?
+      details.querySelector(':scope > nav,:scope > form'):null;
+    if(!panel)return;
+    details.dataset.popupPositioned='true';
+    const place=()=>{
+      if(!details.open)return;
+      requestAnimationFrame(()=>{
+        panel.style.position='fixed';
+        positionPopover(panel,details.querySelector(':scope > summary'));
+      });
+    };
+    details.addEventListener('toggle',place);
+    window.visualViewport?.addEventListener('resize',place);
+    window.visualViewport?.addEventListener('scroll',place);
+  });
+}
+
+let deferredInstallPrompt;
+window.addEventListener('beforeinstallprompt',event=>{
+  event.preventDefault();
+  deferredInstallPrompt=event;
+  document.querySelectorAll('.install-app').forEach(button=>button.hidden=false);
+});
+
+function initializeInstallHelp(){
+  const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+  if(standalone)return;
+  const ios=/iPad|iPhone|iPod/.test(navigator.userAgent);
+  document.querySelectorAll('.install-copy').forEach(copy=>{
+    if(ios)copy.textContent='In Safari, tap Share, then Add to Home Screen.';
+    else if(/Android/.test(navigator.userAgent))copy.textContent='In Chrome, choose Install app from the menu, or use the install button when available.';
+  });
+  document.querySelectorAll('.install-app').forEach(button=>{
+    button.addEventListener('click',async()=>{
+      if(!deferredInstallPrompt)return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt=null;
+      button.hidden=true;
+    });
+  });
+}
+
+async function enablePushNotifications(){
+  if(!('PushManager' in window)||!('Notification' in window))return false;
+  const configResponse=await fetch('/push/config');
+  if(!configResponse.ok)throw new Error(`Push config failed: ${configResponse.status}`);
+  const {publicKey}=await configResponse.json();
+  const registration=await navigator.serviceWorker.ready;
+  const permission=await Notification.requestPermission();
+  if(permission!=='granted')return false;
+  const padding='='.repeat((4-publicKey.length%4)%4);
+  const bytes=Uint8Array.from(atob((publicKey+padding).replace(/-/g,'+').replace(/_/g,'/')),character=>character.charCodeAt(0));
+  const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+  const response=await fetch('/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(subscription.toJSON())});
+  if(!response.ok)throw new Error(`Subscription failed: ${response.status}`);
+  return true;
+}
+
+function initializeOnboarding(){
+  const hint=document.querySelector('.onboarding-hint');
+  if(!hint||localStorage.getItem('cheep:onboarding-complete')==='true')return;
+  hint.hidden=false;
+  const pushButton=hint.querySelector('.push-onboard');
+  const pushSupported='PushManager' in window&&'Notification' in window;
+  if(!pushSupported){
+    pushButton.hidden=true;
+  }else if(Notification.permission==='granted'){
+    enablePushNotifications().then(enabled=>{
+      if(enabled)hint.querySelector('.onboarding-status').textContent='Notifications enabled.';
+    }).catch(error=>{
+      console.error('Could not finish enabling push notifications',error);
+      hint.querySelector('.onboarding-status').textContent='Could not enable notifications.';
+    });
+  }
+  const dismiss=()=>{hint.hidden=true;localStorage.setItem('cheep:onboarding-complete','true');};
+  hint.querySelector('.onboarding-close').addEventListener('click',dismiss);
+  hint.querySelector('.onboarding-done').addEventListener('click',dismiss);
+  pushButton.addEventListener('click',async event=>{
+    event.currentTarget.disabled=true;
+    try{
+      const enabled=await enablePushNotifications();
+      hint.querySelector('.onboarding-status').textContent=enabled?'Notifications enabled.':'Notification permission was not granted.';
+      if(enabled)setTimeout(dismiss,1200);
+    }catch(error){
+      console.error('Could not enable push notifications',error);
+      hint.querySelector('.onboarding-status').textContent='Could not enable notifications.';
+    }finally{
+      event.currentTarget.disabled=false;
+    }
+  });
+}
+
+function initializeDefaultPushPrompt(){
+  if(!('Notification' in window)||!('PushManager' in window))return;
+  document.querySelectorAll('form[action="/login"],form[action^="/invite/"]').forEach(form=>{
+    form.addEventListener('submit',async event=>{
+      if(localStorage.getItem('cheep:push-prompted')==='true')return;
+      event.preventDefault();
+      localStorage.setItem('cheep:push-prompted','true');
+      try{
+        await Notification.requestPermission();
+      }catch(error){
+        console.warn('Could not request notification permission',error);
+      }
+      form.submit();
+    });
+  });
+}
+
 if('serviceWorker' in navigator){
   window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(error=>{
     console.warn('Could not register service worker',error);
@@ -870,7 +1014,7 @@ async function initializePushSettings(){
   const status=section.querySelector('.push-status');
   const configResponse=await fetch('/push/config');
   if(!configResponse.ok)return;
-  const {publicKey}=await configResponse.json();
+  await configResponse.json();
   const registration=await navigator.serviceWorker.ready;
   const refresh=async()=>{
     const subscription=await registration.pushManager.getSubscription();
@@ -888,16 +1032,11 @@ async function initializePushSettings(){
         await existing.unsubscribe();
         status.textContent='Notifications disabled.';
       }else{
-        const permission=await Notification.requestPermission();
-        if(permission!=='granted'){
+        const enabled=await enablePushNotifications();
+        if(!enabled){
           status.textContent='Notification permission was not granted.';
           return;
         }
-        const padding='='.repeat((4-publicKey.length%4)%4);
-        const bytes=Uint8Array.from(atob((publicKey+padding).replace(/-/g,'+').replace(/_/g,'/')),character=>character.charCodeAt(0));
-        const subscription=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
-        const response=await fetch('/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(subscription.toJSON())});
-        if(!response.ok)throw new Error(`Subscription failed: ${response.status}`);
         status.textContent='Notifications enabled.';
       }
       await refresh();
@@ -913,8 +1052,17 @@ initComposer(currentLayout());
 initializeChat(currentLayout());
 if(typeof decorateMentions==='function')decorateMentions(currentLayout());
 initializeTheme();
+initializeLocalTimes();
 initializeSearchFilters();
 initializeInvite();
+initializeInstallHelp();
+initializeDefaultPushPrompt();
+initializeOnboarding();
+initializeDetailPopovers();
+document.addEventListener('htmx:afterSettle',()=>{
+  initializeLocalTimes();
+  initializeDetailPopovers();
+});
 initializePushSettings().catch(error=>{
   console.error('Could not initialize push notifications',error);
   document.querySelector('.push-status')?.replaceChildren(document.createTextNode('Could not check push notifications.'));

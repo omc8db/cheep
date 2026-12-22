@@ -42,17 +42,50 @@ messages(id, thread_id, user_id, created_at, content, attachments, deleted_at)
 emojis(id, name UNIQUE, unicode, filename)
 reactions(message_id, user_id, emoji_id)
 last_seen(user_id, thread_id, message_id, tagged)
-mutes(user_id, thread_id)
+thread_notification_preferences(user_id, thread_id, preference)
 ```
 
 User ID 1 is reserved for the system account. `attachments` is a JSON array.
+Thread notification preferences store compact integer enum values: `0` normal,
+`1` muted, and `2` watching. Normal preferences are represented by the absence
+of a row.
 Users and messages use soft deletion so destructive actions can be undone.
 Message search is evaluated with SQLite date/user/thread filters followed by
-the configured Rust regular expression, without maintaining an FTS table.
+the configured Rust regular expression.
 SQLite tuning settings are optimized to be performant and MicroSD card friendly on a pi
 by minimizing fsync calls, using a WAL and doing as much in RAM as possible.
 This was a deliberate tradeoff against possibly losing a few seconds of updates on power loss.
 It's a casual chat app, it's fine.
+
+### Concurrency
+
+Database connections are owned by `db::Database` and split by workload:
+
+- Interactive reads share a pool sized to the available CPU count, with a
+  minimum of two workers.
+- Regex searches use the read pool through a semaphore with `pool_size - 1`
+  permits. Slow scans can use nearly all available readers, but one connection
+  is always left available to normal interactive reads.
+- All writes use one dedicated connection. SQLite permits one writer at a
+  time, so serializing writes in the application avoids lock retries and makes
+  transaction batching predictable.
+
+New messages enter an asynchronous 32-item queue and flush at capacity or
+after 25 ms. Each batch is inserted in one transaction, amortizing transaction
+and fsync overhead. Live message events use the same capacity/25 ms policy and
+are grouped by thread and event type before broadcast, reducing duplicate SSE
+fanout work for bursts.
+
+Pool connections use WAL mode, a 5-second busy timeout, `synchronous=NORMAL`,
+foreign keys, a 4 MiB page cache, memory temporary storage, and no mmap.
+These settings favor concurrent reads and bounded RAM use on small
+Raspberry Pi-class hosts while accepting a small crash-recovery window for
+non-critical chat updates.
+
+Thread updates are lightweight activity events. A client updates unread state
+locally and only reloads the full thread list for structural changes such as
+thread creation, rename, or archive state changes. This keeps per-post work from
+scaling with the number of connected SSE clients.
 
 Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`
 Profile thumbnails use `profiles/{user_id}.jpg`
@@ -78,7 +111,7 @@ custom emoji use transparent PNG files under `reactions/`.
 | `GET` | `/threads/{id}` | Render a thread and recent messages |
 | `GET` | `/threads/{id}/messages` | Load older message fragments |
 | `POST` | `/threads/{id}/messages` | Store a message and uploads |
-| `POST` | `/threads/{id}/mute` | Toggle thread mute |
+| `POST` | `/threads/{id}/notifications` | Set thread notification preference |
 | `POST` | `/threads/{id}/archive` | Toggle thread archive |
 | `POST` | `/threads/read` | Mark every thread read |
 | `GET` | `/events?thread_id={id}` | Authenticated SSE stream |
@@ -88,7 +121,7 @@ custom emoji use transparent PNG files under `reactions/`.
 | `POST` | `/messages/{id}/react` | Add a reaction |
 | `GET/POST` | `/reactions` | Custom emoji page/upload |
 | `GET` | `/emoji-catalog` | Authenticated, revalidated reaction catalog |
-| `GET` | `/search` | Regex or FTS5 body search with date range |
+| `GET` | `/search` | Regex body search with date range |
 | `GET` | `/search/results` | Live search HTML fragment |
 | `GET` | `/uploads/{path}` | Serve uploaded files |
 | `GET` | `/htmx.js` | Embedded HTMX client |
@@ -100,8 +133,7 @@ custom emoji use transparent PNG files under `reactions/`.
 
 Messages are persisted in SQLite. `/events` multiplexes thread messages,
 thread-list updates, and targeted message replacements over one SSE connection.
-The page closes that connection on `beforeunload`. Search links open and
-highlight the matching message in its normal thread view.
+The page closes that connection on `beforeunload`.
 
 ## Security
 
@@ -114,10 +146,8 @@ absent to reduce account-discovery timing differences.
 
 New accounts can only be created with an invite from an existing member.
 Invite codes are randomly generated, expire after one week, and can be consumed
-only once. Consuming an invite, creating the account, and posting its welcome
-message in General are committed as one database transaction.
+only once.
 
 A new database requires explicit bootstrap administrator credentials. The
 bootstrap environment variables are not needed after initialization.
-Administrators can change other users' roles and remove accounts; standard
-members cannot use those controls but can create invites.
+Administrators can change other users' roles, delete messages and remove accounts.

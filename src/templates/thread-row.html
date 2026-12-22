@@ -1,5 +1,6 @@
 <div
-  class="thread-row {} {} {}"
+  class="thread-row {} {} {} {}"
+  id="thread-row-{id}"
   data-depth="{depth}"
   data-thread-id="{id}"
   style="--thread-depth:{depth}"
@@ -11,17 +12,28 @@
     hx-target="#layout"
     hx-swap="outerHTML"
     hx-push-url="true"
-    >{tagged}<span class="thread-name">{name}</span>{unread}</a
+    >{tagged}{watching}<span class="thread-name">{name}</span>{unread}</a
   ><span class="thread-actions">
-    <form action="/threads/{id}/mute" method="post">
-      <button title="{mute_title}" aria-label="{mute_title}">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M11 5 6 9H3v6h3l5 4V5Z"></path>
-          {mute_icon}
-        </svg>
+    <form
+      action="/threads/{id}/notifications"
+      method="post"
+      hx-post="/threads/{id}/notifications"
+      hx-target="#thread-row-{id}"
+      hx-swap="outerHTML"
+    >
+      <input type="hidden" name="current_thread" value="{current_thread}" />
+      <input type="hidden" name="preference" value="{next_preference}" />
+      <button title="{notification_title}" aria-label="{notification_title}">
+        <svg viewBox="0 0 24 24" aria-hidden="true">{notification_icon}</svg>
       </button>
     </form>
-    <form action="/threads/{id}/archive" method="post">
+    <form
+      action="/threads/{id}/archive"
+      method="post"
+      hx-post="/threads/{id}/archive"
+      hx-target="#thread-row-{id}"
+      hx-swap="outerHTML"
+    >
       <button title="Archive thread" aria-label="Archive thread">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M3 4h18v4H3zM5 8v12h14V8M12 11v6m-3-3 3 3 3-3"></path>
@@ -34,7 +46,14 @@
           <path d="m4 20 4-.8L19 8.2a2.1 2.1 0 0 0-3-3L5 16.2 4 20ZM14.5 6.7l3 3"></path>
         </svg>
       </summary>
-      <form action="/threads/{id}/rename" method="post">
+      <form
+        action="/threads/{id}/rename"
+        method="post"
+        hx-post="/threads/{id}/rename"
+        hx-target="#thread-row-{id}"
+        hx-swap="outerHTML"
+      >
+        <input type="hidden" name="current_thread" value="{current_thread}" />
         <input name="name" required maxlength="100" value="{name}" aria-label="Thread name" />
         <button>Rename thread</button>
       </form>

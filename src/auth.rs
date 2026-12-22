@@ -10,7 +10,7 @@ use qrcode::{QrCode, render::svg};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
-use crate::{AppError, AppState, LoginAttempts, chat, db, db_call, html, upload};
+use crate::{AppError, AppState, LoginAttempts, chat, db, db_call, db_write, html, upload};
 
 #[derive(Deserialize)]
 pub struct LoginForm {
@@ -224,7 +224,7 @@ pub async fn login(
 
     let id = random_session_id();
     let session_id = id.clone();
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::create_session(db, user.id, &session_id)
     })
     .await?;
@@ -306,7 +306,7 @@ pub async fn register_from_invite(
             .into_response());
     }
 
-    let (user_id, message_id) = db_call(&state, move |db| {
+    let (user_id, message_id) = db_write(&state, move |db| {
         db::register_from_invite(db, &code, &name, &username, &email, &password_hash)
     })
     .await?
@@ -314,7 +314,7 @@ pub async fn register_from_invite(
     chat::broadcast_system_message(&state, message_id);
     let id = random_session_id();
     let session_id = id.clone();
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::create_session(db, user_id, &session_id)
     })
     .await?;
@@ -338,7 +338,7 @@ pub async fn create_invite(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    let code = db_call(&state, move |db| db::create_invite(db, user.id)).await?;
+    let code = db_write(&state, move |db| db::create_invite(db, user.id)).await?;
     Ok(Html(html::render_invite_created(&user, &code)).into_response())
 }
 
@@ -394,7 +394,7 @@ pub async fn logout(
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     if let Some(id) = session_id(&headers) {
-        db_call(&state, move |db| db::delete_session(db, &id)).await?;
+        db_write(&state, move |db| db::delete_session(db, &id)).await?;
     }
     redirect_with_cookie(&state, "/", None)
 }
@@ -502,7 +502,7 @@ pub async fn update_profile(
     };
 
     let name_owned = name.to_owned();
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::update_user_profile(db, user.id, &name_owned, &username, picture_path.as_deref())
     })
     .await?;
@@ -533,7 +533,7 @@ pub async fn change_password(
     }
 
     let password_hash = hash_password(&form.new_password)?;
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::update_user_password(db, user.id, &password_hash)
     })
     .await?;

@@ -16,7 +16,7 @@ use tokio_stream::{StreamExt, wrappers::BroadcastStream};
 use crate::{
     AppError, AppState, LiveMessage,
     auth::current_user,
-    db, db_call, html, notifications,
+    db, db_call, db_write, html, notifications, queue_message_post,
     upload::{delete_uploads, save_uploads},
 };
 
@@ -29,7 +29,11 @@ pub struct ThreadForm {
 #[derive(Deserialize)]
 pub struct RenameThreadForm {
     name: String,
+    current_thread: Option<i64>,
 }
+
+#[derive(Deserialize)]
+pub struct ThreadActionForm {}
 
 #[derive(Deserialize)]
 pub struct TargetQuery {
@@ -87,7 +91,7 @@ fn multipart_error(error: MultipartError) -> AppError {
 }
 
 async fn discard_failed_upload(state: &AppState, message_id: i64) -> Result<(), AppError> {
-    let result = db_call(state, move |db| db::delete_message(db, message_id)).await;
+    let result = db_write(state, move |db| db::delete_message(db, message_id)).await;
     delete_uploads(&state.upload_dir, message_id);
     result
 }
@@ -168,7 +172,7 @@ pub async fn thread_page(
     let users = db_call(&state, db::load_users).await?;
     if let Some(latest) = messages.last() {
         let latest_id = latest.id;
-        db_call(&state, move |db| {
+        db_write(&state, move |db| {
             db::mark_seen(db, user.id, thread_id, latest_id)
         })
         .await?;
@@ -224,7 +228,7 @@ pub async fn create_thread(
         }
     }
     let name = name.to_owned();
-    let thread_id = db_call(&state, move |db| db::create_thread(db, &name, form.parent)).await?;
+    let thread_id = db_write(&state, move |db| db::create_thread(db, &name, form.parent)).await?;
     let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
@@ -235,7 +239,7 @@ pub async fn rename_thread(
     Path(thread_id): Path<i64>,
     Form(form): Form<RenameThreadForm>,
 ) -> Result<Response, AppError> {
-    let Some(_) = current_user(&state, &headers).await? else {
+    let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
     let name = form.name.trim();
@@ -243,11 +247,22 @@ pub async fn rename_thread(
         return Err(AppError::bad_request("invalid thread name"));
     }
     let name = name.to_owned();
-    let renamed = db_call(&state, move |db| db::rename_thread(db, thread_id, &name)).await?;
+    let renamed = db_write(&state, move |db| db::rename_thread(db, thread_id, &name)).await?;
     if !renamed {
         return Err(AppError::not_found());
     }
     let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
+    if headers.get("hx-request").is_some() {
+        let current = form
+            .current_thread
+            .ok_or_else(|| AppError::bad_request("current thread required"))?;
+        let threads = db_call(&state, move |db| db::load_threads(db, user.id)).await?;
+        let thread = threads
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(AppError::not_found)?;
+        return Ok(Html(html::render_single_thread_row(thread, &threads, current)).into_response());
+    }
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -269,10 +284,14 @@ pub async fn create_message(
     };
 
     let (content, uploads) = parse_message_multipart(&state.upload_dir, multipart).await?;
-    let saved_content = content.clone();
-    let message_id = db_call(&state, move |db| {
-        db::insert_message(db, thread_id, user.id, &saved_content)
-    })
+    let message_id = queue_message_post(
+        &state,
+        db::MessagePost {
+            thread_id,
+            user_id: user.id,
+            content: content.clone(),
+        },
+    )
     .await?;
 
     let upload_dir = state.upload_dir.clone();
@@ -297,7 +316,7 @@ pub async fn create_message(
             }
         };
 
-    if let Err(error) = db_call(&state, move |db| {
+    if let Err(error) = db_write(&state, move |db| {
         db::update_message_attachments(db, message_id, &attachments)
     })
     .await
@@ -312,12 +331,15 @@ pub async fn create_message(
     };
     let custom_emojis = state.emoji_catalog()?;
     let fragment = html::live_message_html(&message, &user, &custom_emojis);
-    let _ = state.messages.send(LiveMessage {
-        thread_id,
-        message_id,
-        event: "message".into(),
-        data: fragment,
-    });
+    let _ = state
+        .post_messages
+        .send(LiveMessage {
+            thread_id,
+            message_id,
+            event: "message".into(),
+            data: fragment,
+        })
+        .await;
     let _ = state.thread_updates.send(crate::ThreadUpdate::Activity {
         thread_id,
         author_id: user.id,
@@ -418,7 +440,7 @@ pub async fn edit_message(
         .await?
         .ok_or_else(AppError::not_found)?;
     let content = content.to_owned();
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::update_message(db, message_id, &content)
     })
     .await?;
@@ -449,7 +471,7 @@ pub async fn delete_message(
         .await?
         .ok_or_else(AppError::not_found)?;
     let admin = user.role == "admin";
-    let deleted = db_call(&state, move |db| {
+    let deleted = db_write(&state, move |db| {
         db::delete_message_for_user(db, message_id, user.id, admin)
     })
     .await?;
@@ -469,7 +491,7 @@ pub async fn undo(
     };
     match kind.as_str() {
         "message" => {
-            let restored = db_call(&state, move |db| db::restore_message(db, id)).await?;
+            let restored = db_write(&state, move |db| db::restore_message(db, id)).await?;
             if !restored {
                 return Err(AppError::not_found());
             }
@@ -485,14 +507,14 @@ pub async fn undo(
                 });
         }
         "thread" => {
-            let restored = db_call(&state, move |db| db::restore_thread(db, id)).await?;
+            let restored = db_write(&state, move |db| db::restore_thread(db, id)).await?;
             if !restored {
                 return Err(AppError::not_found());
             }
             let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
         }
         "user" if user.role == "admin" => {
-            let restored = db_call(&state, move |db| db::restore_user(db, id)).await?;
+            let restored = db_write(&state, move |db| db::restore_user(db, id)).await?;
             if !restored {
                 return Err(AppError::not_found());
             }
@@ -514,7 +536,7 @@ pub async fn react(
     let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
         .await?
         .ok_or_else(AppError::not_found)?;
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::toggle_reaction(db, message_id, user.id, form.emoji_id)
     })
     .await?;
@@ -533,7 +555,7 @@ pub async fn remove_reaction(
     let thread_id = db_call(&state, move |db| db::message_thread_id(db, message_id))
         .await?
         .ok_or_else(AppError::not_found)?;
-    db_call(&state, move |db| {
+    db_write(&state, move |db| {
         db::remove_reaction(db, message_id, user.id, emoji_id)
     })
     .await?;
@@ -563,15 +585,40 @@ async fn broadcast_reaction_update(
     Ok(())
 }
 
-pub async fn toggle_mute(
+#[derive(Deserialize)]
+pub struct NotificationPreferenceForm {
+    preference: String,
+    current_thread: i64,
+}
+
+pub async fn set_notification_preference(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(thread_id): Path<i64>,
+    Form(form): Form<NotificationPreferenceForm>,
 ) -> Result<Response, AppError> {
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    db_call(&state, move |db| db::toggle_mute(db, user.id, thread_id)).await?;
+    let preference = db::ThreadNotificationPreference::parse(&form.preference)
+        .ok_or_else(|| AppError::bad_request("invalid notification preference"))?;
+    db_write(&state, move |db| {
+        db::set_thread_notification_preference(db, user.id, thread_id, preference)
+    })
+    .await?;
+    if headers.get("hx-request").is_some() {
+        let threads = db_call(&state, move |db| db::load_threads(db, user.id)).await?;
+        let thread = threads
+            .iter()
+            .find(|thread| thread.id == thread_id)
+            .ok_or_else(AppError::not_found)?;
+        return Ok(Html(html::render_single_thread_row(
+            thread,
+            &threads,
+            form.current_thread,
+        ))
+        .into_response());
+    }
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -579,12 +626,16 @@ pub async fn toggle_archive(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(thread_id): Path<i64>,
+    Form(_form): Form<ThreadActionForm>,
 ) -> Result<Response, AppError> {
     let Some(_) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    db_call(&state, move |db| db::toggle_archive(db, thread_id)).await?;
+    db_write(&state, move |db| db::toggle_archive(db, thread_id)).await?;
     let _ = state.thread_updates.send(crate::ThreadUpdate::Reload);
+    if headers.get("hx-request").is_some() {
+        return Ok(Html(String::new()).into_response());
+    }
     Ok(Redirect::to(&format!("/threads/{thread_id}")).into_response())
 }
 
@@ -601,7 +652,7 @@ pub async fn mark_all_read(
     let Some(user) = current_user(&state, &headers).await? else {
         return Ok(Redirect::to("/").into_response());
     };
-    db_call(&state, move |db| db::mark_all_seen(db, user.id)).await?;
+    db_write(&state, move |db| db::mark_all_seen(db, user.id)).await?;
     if headers.get("hx-request").is_some() {
         let threads = db_call(&state, move |db| db::load_threads(db, user.id)).await?;
         Ok(Html(html::render_thread_list(&threads, form.thread_id)).into_response())
@@ -661,7 +712,7 @@ pub async fn events(
                 }
                 if message.event == "message" || message.event == "system-message" {
                     let message_id = message.message_id;
-                    if db_call(&state, move |db| {
+                    if db_write(&state, move |db| {
                         db::mark_seen(db, user.id, thread_id, message_id)
                     })
                     .await
@@ -747,6 +798,7 @@ pub async fn events(
                                     "unread": thread.unread,
                                     "unreadCount": thread.unread_count,
                                     "muted": thread.muted,
+                                    "notificationPreference": thread.notification_preference as i64,
                                     "tagged": thread.tagged
                                 })
                                 .to_string(),

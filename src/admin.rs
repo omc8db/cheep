@@ -5,7 +5,7 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
 };
 
-use crate::{AppError, AppState, auth::current_user, db, db_call, html};
+use crate::{AppError, AppState, auth::current_user, db, db_call, db_write, html};
 
 #[derive(serde::Deserialize)]
 pub struct RoleForm {
@@ -35,7 +35,7 @@ pub async fn kick(
         return Err(AppError::unauthorized());
     }
 
-    let kicked = db_call(&state, move |db| db::kick_user(db, user.id, target_id)).await?;
+    let kicked = db_write(&state, move |db| db::kick_user(db, user.id, target_id)).await?;
     if !kicked {
         return Err(AppError::bad_request("could not kick user"));
     }
@@ -55,7 +55,7 @@ pub async fn set_role(
     if user.role != "admin" {
         return Err(AppError::unauthorized());
     }
-    let changed = db_call(&state, move |db| {
+    let changed = db_write(&state, move |db| {
         db::set_user_role(db, user.id, target_id, &form.role)
     })
     .await?;

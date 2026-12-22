@@ -1,25 +1,59 @@
 # Benchmarking Cheep
 
-This document describes the release-mode scale test performed on 2026-12-18
-and provides enough detail to repeat it. Treat throughput figures as
+This document describes the release-mode scale tests for the current Cheep
+snapshot and provides enough detail to repeat them. Treat throughput figures as
 measurements for the stated host and dataset, not as portable guarantees.
+
+## Current database-path results (2026-12-22)
+
+The release build uses a read pool sized to available cores with a minimum of
+two workers. Regex searches enter that pool through a semaphore limited to one
+fewer permit than the pool size, reserving at least one reader for interactive
+traffic. A separate single-connection pool serializes writes. Message inserts and
+live-message SSE output are batched at 32 items or 25 ms. Every connection uses
+WAL, normal synchronous mode, a 4 MiB page cache, and a 5 second busy timeout.
+
+Run the focused seeded-database benchmark with:
+
+```sh
+cargo run --release --example db_benchmark -- /tmp/cheep-db-benchmark.sqlite3
+```
+
+On the six-logical-CPU development host, with 22,000 seeded messages:
+
+| Operation | Average |
+| --- | ---: |
+| Load latest 50 messages, including reactions and attachments | 0.202 ms |
+| Load one message | 0.048 ms |
+| Load thread list with exact unread counts | 0.957 ms |
+| Load one thread's activity | 0.135 ms |
+| Resolve a watching-thread notification and load subscriptions | 0.022 ms |
+| Toggle a reaction | 0.020 ms |
+| Insert and commit a 32-message batch | 0.250 ms |
+
+The write measurement includes the transaction and SQLite durability boundary,
+but not HTTP, upload processing, rendering, SSE fanout, or external web-push
+delivery. The thread-list result is close to the 1 ms target on this host and
+represents an all-unread worst case: normal clients with a recent `last_seen`
+position inspect substantially fewer rows. The `(thread_id, id, user_id)`
+partial index keeps this unread scan covering and independent of older live
+history.
 
 ## Test environment
 
-- Cheep at the end of the SSE-fanout and index optimization work
-- Linux, 8 logical CPUs, 7.7 GiB RAM
+- Linux, 6 logical CPUs reported by `nproc`, 7.7 GiB RAM
 - Release profile: LTO, one codegen unit, stripped binary
 - Rust/Cargo release build
-- SQLite, one database connection protected by a mutex
+- SQLite, one read worker per core and one serialized write worker
 - Loopback networking on the same machine (`127.0.0.1`)
 - Seed data: 22,000 message-producing inserts across 11 bird-themed threads,
   plus the General thread, 22 users, 12 threads, and standard emoji
-- A posting run adds messages to the database. The final repeated runs below
-  used approximately 26,150 messages after earlier benchmark posts.
+- Each endpoint case starts from a freshly seeded database unless the posting
+  case explicitly adds messages.
 
-The page body is approximately 230 KB because it contains 50 rendered messages
-and the emoji/user catalogs. That response size matters more for these results
-than the small number of route lookups.
+The authenticated thread page is approximately 120 KB because it contains 50
+rendered messages and the emoji/user catalogs. Response rendering and transfer
+matter much more than the sub-millisecond database lookups.
 
 ## Prepare the release server
 
@@ -447,7 +481,7 @@ PY
 
 This creates approximately:
 
-- 126,000 total messages
+- approximately 123,000 total messages
 - 10,000+ users
 - 10,000 sessions
 
@@ -532,131 +566,125 @@ measure(
 )
 ```
 
-## Measured findings
+## Current measured findings
 
 ### Endpoint throughput
 
-| Workload | Result |
-| --- | ---: |
-| Static CSS, 50 clients | about 2,500 completed requests/s |
-| Latest thread, concurrency 1 | about 32 requests/s |
-| Latest thread, concurrency 4 | about 48 requests/s |
-| Latest thread, concurrency 8 | about 44 requests/s |
-| Latest thread, concurrency 16 | about 45 requests/s |
-| Latest thread, concurrency 32 | about 42 completed requests/s |
-| Middle-history target, concurrency 32 | about 39 requests/s |
-| Regex search, common term, concurrency 8 | about 14 requests/s |
-| Regex search, broad/selective result set, concurrency 8 | about 9 requests/s |
-| Regex search, no matches, concurrency 8 | about 23–34 requests/s |
+These measurements used loopback HTTP, a fresh 22,000-message seed, and the
+current six-core pool split.
 
-The page-load response is roughly 230 KB. At concurrency 32, 4 of 300
-responses sometimes timed out in `hey`. This is why completed responses and
-timeouts are reported rather than treating every issued request as successful.
+| Workload | Requests/s | p50 | p95 |
+| --- | ---: | ---: | ---: |
+| Latest thread, concurrency 1 | 354 | 2.7 ms | 3.2 ms |
+| Latest thread, concurrency 8 | 1,284 | 6.0 ms | 8.3 ms |
+| Latest thread, concurrency 32 | 1,194 | 25.6 ms | 29.9 ms |
+| Middle-history target, concurrency 16 | 1,056 | 14.3 ms | 16.6 ms |
+| Matching regex search, concurrency 8 | 622 | 12.5 ms | 13.7 ms |
+| No-match regex search, concurrency 8 | 145 | 54.9 ms | 56.6 ms |
+| Text post, concurrency 32 | 2,062 | 13.3 ms | 24.7 ms |
 
-Regex search performance depends primarily on:
+All requests completed successfully with the expected status codes. The
+120 KB thread response, not database latency, is the main page-load cost at
+these rates.
 
-1. how much date/user/thread-filtered history must be scanned
-2. how expensive the pattern is
-3. how many complete message cards have to be rendered
-
-The query no longer limits input before applying the regex, so old matching
-messages are not incorrectly omitted.
+Regex latency depends on the selected date/user/thread range, pattern cost, and
+number of rendered results. Searches use the read pool under a semaphore sized
+to `pool_size - 1`, so concurrent searches cannot consume the final interactive
+reader. Under a simultaneous eight-client thread load and eight-client
+no-match search load, thread p50 was 7.1 ms and p95 was 10.7 ms; this is about a
+20% p50 increase from the isolated thread result and remained responsive.
+Search still shares CPU capacity with the rest of the process, so isolation
+prevents pool starvation rather than eliminating CPU contention.
 
 ### Posting and SSE fanout
 
 | Connected SSE subscribers | Completed posts/s | Post p50 | Post p95 |
 | ---: | ---: | ---: | ---: |
-| 0 | 142.1 | 202 ms | 393 ms |
-| 100 | 152.3 | 100 ms | 155 ms |
-| 500 | 71.7 | 179 ms | 476 ms |
-| 1,000 | 50.7 | 300 ms | 498 ms |
+| 100 | 441 | 34.6 ms | 38.1 ms |
+| 500 | 262 | 59.5 ms | 69.4 ms |
+| 1,000 | 165 | 96.2 ms | 110.8 ms |
 
-CPU use at 1,000 subscribers was approximately 4.9 cores during the run and
-the process used approximately 137 MiB RSS. Status responses were all `204`.
+These runs used 200 posts at 100 and 500 subscribers and 150 posts at 1,000
+subscribers, with 16 concurrent writers and no failed requests. Posts were
+text-only, which excludes upload streaming, image processing, and external
+web-push delivery.
 
-The zero-subscriber run was slower than the 100-subscriber run. This is normal
-short-run noise caused by WAL/checkpoint state and scheduling; the relevant
-comparison is that adding 100 active streams did not cause the previous
-collapse in throughput.
-
-Before the SSE optimization:
-
-- 0 subscribers: about 438 posts/s
-- 100 subscribers: about 10 posts/s
-- 500 subscribers: about 2.6 posts/s
-
-The old bottleneck was a `thread_updates` broadcast that caused every SSE
-connection to perform a full `load_threads` query and render a complete thread
-list for every posted message. Message posts now emit lightweight activity
-events; full thread-list reloads are reserved for structural changes such as
-creating, renaming, or archiving a thread.
+Each post waits for the next 32-item/25 ms database batch boundary, then emits
+the rendered live-message event and lightweight thread activity. The SSE
+batcher groups messages by thread and event type before broadcasting, and
+per-subscriber thread-list queries are not performed for ordinary posts.
 
 ### Database scale probe
 
-With approximately 126,000 messages, 10,000 users, and 10,000 sessions:
+With approximately 123,000 messages, 10,000 users, and 10,000 sessions:
 
-| Operation | Result |
+| Operation | Average |
 | --- | ---: |
-| Indexed older/newer message lookup | about 0.06 ms average |
-| Indexed rewind-by-date lookup | about 0.03 ms average |
-| Exact unread count on a 100k-message thread | about 14 ms average |
-| Session lookup among 10,000 sessions | about 0.04 ms average |
-| Load all 10,000 users | about 21 ms average |
-| No-match regex over filtered history | about 474 ms average |
+| Indexed older/newer message lookup | 0.013–0.015 ms |
+| Indexed rewind-by-date lookup | 0.0048 ms |
+| Exact unread count on an all-unread 100k-message thread | 3.25 ms |
+| Session lookup among 10,000 sessions | 0.0044 ms |
+| Load all 10,000 users | 5.21 ms |
+| No-match regex over filtered history | 77.6 ms |
 
-`EXPLAIN QUERY PLAN` showed:
+The message indexes support:
 
-- older/newer pagination uses `messages(thread_id, id)`
-- rewind uses `messages(thread_id, created_at, id)`
-- thread child traversal uses `threads(parent_id)`
-- session lookup uses the sessions primary key and then the users primary key
-- user-filtered search can use `messages(user_id, created_at, id)`
-- reaction leaderboard reads recent messages and performs indexed reaction
-  lookups
+- older/newer pagination with `messages(thread_id, id, user_id)` over live rows
+- rewind with `messages(thread_id, created_at, id)`
+- user-filtered search with `messages(user_id, created_at, id)`
+- thread child traversal with `threads(parent_id)`
+- session lookup with the sessions primary key
+- notification subscription lookup by user
+
+Unread counting is proportional to unread messages, not the full thread
+history, and the partial covering index avoids table lookups. It is under 1 ms
+on the 22,000-message standard seed and 3.25 ms in the intentionally all-unread
+100k-message scale case.
 
 ## Estimated concurrent-user capacity
 
-These are estimates, not direct browser simulations.
+These are capacity estimates, not direct browser simulations.
 
-Assume every connected user:
+For 1,000 connected users, one page load and one post per user per minute
+produce approximately 16.7 page loads/s and 16.7 posts/s. The measured
+1,000-subscriber run handled 165 posts/s, so that mixed request rate has
+substantial headroom on this six-core host. The isolated thread endpoint
+handled over 1,100 requests/s at concurrency 32.
 
-- refreshes/navigates once per minute
-- posts once per minute
-- keeps one SSE connection open
+Even at one post per user every 10 seconds, 1,000 users would generate about
+100 posts/s, below the measured 165 posts/s at 1,000 SSE subscribers. That
+estimate excludes synchronized bursts, uploads, external push delivery, reverse
+proxies, and network latency.
 
-At 1,000 users this is about 16.7 page loads/s and 16.7 posts/s. That is below
-the approximately 40–48 page loads/s and 50 posts/s measured with 1,000 SSE
-connections, but leaves modest burst headroom. It is therefore plausible for a
-normal 1,000-user community on this host, not a guarantee under synchronized
-traffic.
+Capacity above 1,000 simultaneous SSE clients has not been validated here.
+The estimates also assume browser clients keep one connection and do not
+refresh repeatedly or trigger large uploads and searches in lockstep.
 
-At one post every 10 seconds, 1,000 users would generate 100 posts/s and exceed
-the measured 1,000-subscriber capacity. At 500 users, the measured 72 posts/s
-provides roughly 8.6 posts/s of one-per-minute traffic and materially more burst
-headroom.
+## Current constraints
 
-Also include real network latency, reverse-proxy overhead, disk durability,
-uploads, and attachment/image processing when sizing a deployment. The
-benchmark intentionally used loopback and text-only posts.
-
-## Remaining bottlenecks
-
-1. **Single SQLite connection mutex.** All database calls share one connection.
-   Page and search concurrency stops scaling above 4–16 clients even though the
-   host has spare CPU cores.
-2. **Arbitrary regex search is linear in matched-date history.** Regex cannot
-   use a conventional index. A 126k-message no-match scan took approximately
-   474 ms. Narrowing by date, user, or thread is the intended mitigation.
-3. **Mention detection loads all users after each post.** At 10,000 users this
-   was around 21 ms when loaded directly. Cache eligible user names or build a
-   targeted mention lookup if the user count continues to grow.
-4. **Exact unread counts scan unread messages.** This was about 14 ms on a
-   100k-message thread. Most page visits do this once for all thread rows.
-5. **Server response rendering and 230 KB pages.** A page returns 50 fully
-   rendered messages and embedded emoji/user catalogs. Server-side fragments
-   and cached/static catalog assets would reduce latency and transfer size.
-6. **Logging.** Synchronous request logging can perturb very high-throughput
-   benchmarks if stdout is retained or back-pressured.
+1. **Response rendering and catalog size.** Thread pages render 50 messages
+   and load the complete emoji and user catalogs. User catalogs are approximately
+   linear in user count; loading 10,000 users took 5.21 ms and increases the
+   response payload.
+2. **Exact unread counts.** Counts scale with the unread window. The covering
+   live-message index keeps this bounded by unread rows, but a thread with
+   100,000 entirely unread messages measured 3.25 ms at query level.
+3. **Single write serialization.** All writes use one SQLite worker. Post
+   inserts are batched, while reactions, read positions, subscriptions, and
+   administrative writes serialize through the same connection.
+4. **Mention and watching recipient selection.** Recipient selection currently
+   evaluates active users for each posted message. It runs asynchronously after
+   the post response and is not a response-latency bottleneck, but user count
+   determines its upper-bound work.
+5. **Regex CPU use.** Full regex search is linear in the filtered candidate
+   set. A semaphore permits at most one fewer concurrent search than the read
+   pool size, preventing connection-pool starvation of interactive reads;
+   searches can still consume substantial CPU and add modest latency under load.
+6. **Operational logging.** Synchronous request logs can perturb benchmarks or
+   block if stdout is retained and back-pressured.
+7. **Benchmark scope.** The measurements use loopback, text posts, and no
+   reverse proxy. Uploads, image processing, mobile networks, disk failure, and
+   external push-service behavior are not represented.
 
 ## Cleanup
 

@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     extract::{Path, State},
@@ -11,7 +8,8 @@ use axum::{
 use axum_extra::extract::Multipart;
 
 use crate::{
-    AppError, AppState, auth::current_user, db, db_call, html, upload::save_reaction_emoji,
+    AppError, AppState, auth::current_user, db, db_call, db_write, html,
+    upload::save_reaction_emoji,
 };
 
 pub struct EmojiCatalog {
@@ -41,41 +39,28 @@ impl EmojiCatalog {
     }
 }
 
-fn change_catalog<T>(
-    db: &rusqlite::Connection,
-    catalog: &RwLock<Arc<EmojiCatalog>>,
-    change: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
-) -> Result<T, AppError> {
-    let mut current = catalog
-        .write()
-        .map_err(|_| AppError::internal("emoji catalog lock poisoned"))?;
-    let transaction = db.unchecked_transaction().map_err(AppError::database)?;
-    let result = change(&transaction).map_err(AppError::database)?;
-    let emojis = db::load_emojis(&transaction).map_err(AppError::database)?;
-    let next = EmojiCatalog::new(emojis).map_err(|error| {
-        eprintln!("could not serialize emoji catalog: {error}");
-        AppError::internal("could not serialize emoji catalog")
-    })?;
-    transaction.commit().map_err(AppError::database)?;
-    *current = Arc::new(next);
-    Ok(result)
-}
-
 async fn update_catalog<T, F>(state: &AppState, change: F) -> Result<T, AppError>
 where
     T: Send + 'static,
     F: FnOnce(&rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
 {
-    let db = Arc::clone(&state.db);
     let catalog = Arc::clone(&state.emoji_catalog);
-    tokio::task::spawn_blocking(move || {
-        let db = db
-            .lock()
-            .map_err(|_| AppError::internal("database lock poisoned"))?;
-        change_catalog(&db, &catalog, change)
+    let (result, emojis) = db_write(state, move |db| {
+        let transaction = db.unchecked_transaction()?;
+        let result = change(&transaction)?;
+        let emojis = db::load_emojis(&transaction)?;
+        transaction.commit()?;
+        Ok((result, emojis))
     })
-    .await
-    .map_err(AppError::task)?
+    .await?;
+    let next = EmojiCatalog::new(emojis).map_err(|error| {
+        eprintln!("could not serialize emoji catalog: {error}");
+        AppError::internal("could not serialize emoji catalog")
+    })?;
+    *catalog
+        .write()
+        .map_err(|_| AppError::internal("emoji catalog lock poisoned"))? = Arc::new(next);
+    Ok(result)
 }
 
 pub async fn catalog(
@@ -197,6 +182,26 @@ pub async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::RwLock;
+
+    fn change_catalog<T>(
+        db: &rusqlite::Connection,
+        catalog: &RwLock<Arc<EmojiCatalog>>,
+        change: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, AppError> {
+        let transaction = db.unchecked_transaction().map_err(AppError::database)?;
+        let result = change(&transaction).map_err(AppError::database)?;
+        let next = EmojiCatalog::new(db::load_emojis(&transaction).map_err(AppError::database)?)
+            .map_err(|error| {
+                eprintln!("could not serialize emoji catalog: {error}");
+                AppError::internal("could not serialize emoji catalog")
+            })?;
+        transaction.commit().map_err(AppError::database)?;
+        *catalog
+            .write()
+            .map_err(|_| AppError::internal("emoji catalog lock poisoned"))? = Arc::new(next);
+        Ok(result)
+    }
 
     #[test]
     fn catalog_tracks_custom_reaction_changes_and_failed_updates() {

@@ -55,15 +55,22 @@ document.addEventListener('toggle',async event=>{
     const placePopup=()=>{
       const anchor=summary.getBoundingClientRect();
       const bounds=popup.getBoundingClientRect();
+      const viewport=window.visualViewport;
+      const left=viewport?.offsetLeft||0;
+      const top=viewport?.offsetTop||0;
+      const width=viewport?.width||innerWidth;
+      const height=viewport?.height||innerHeight;
       popup.style.inset='auto';
       popup.style.margin='0';
-      popup.style.left=Math.max(8,Math.min(anchor.right-bounds.width,innerWidth-bounds.width-8))+'px';
-      popup.style.top=Math.max(8,anchor.top-bounds.height-8)+'px';
+      popup.style.left=Math.max(left+8,Math.min(anchor.right-bounds.width,left+width-bounds.width-8))+'px';
+      popup.style.top=Math.max(top+8,Math.min(anchor.top-bounds.height-8,top+height-bounds.height-8))+'px';
     };
     requestAnimationFrame(()=>{
       placePopup();
       popup.querySelector('input').focus();
     });
+    window.visualViewport?.addEventListener('resize',placePopup);
+    window.visualViewport?.addEventListener('scroll',placePopup);
     try{
       const catalog=await loadEmojiCatalog();
       if(event.target.open)renderReactionChoices(popup,catalog,popup.querySelector('input').value);

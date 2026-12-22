@@ -51,7 +51,7 @@
   <section class="chat" aria-label="{name} conversation">
     <div class="chat-header">
       <button class="mobile-thread-back" type="button" aria-label="Show thread list">
-        Threads
+        Threads<span class="mobile-thread-pip" aria-hidden="true"></span>
       </button>
       <h2>{name}</h2>
       <button
@@ -90,6 +90,10 @@
           </button>
         </div>
       </form>
+      <details class="header-profile chat-header-profile">
+        <summary title="Account">{profile_picture}<span>{user_name}</span></summary>
+        {account_menu}
+      </details>
     </div>
     <div class="messages-wrap">
       <div id="messages" sse-swap="message" hx-swap="beforeend">{older}{messages}{newer}</div>

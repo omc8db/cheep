@@ -1,17 +1,27 @@
 function positionComposerPopup(popup,composer){
   if(!popup.matches(':popover-open')||!composer.isConnected)return;
   const viewport=window.visualViewport;
-  const left=viewport?.offsetLeft||0;
-  const top=viewport?.offsetTop||0;
+  const visibleLeft=viewport?.offsetLeft||0;
+  const visibleTop=viewport?.offsetTop||0;
   const width=viewport?.width||innerWidth;
+  const height=viewport?.height||innerHeight;
   const anchor=composer.getBoundingClientRect();
   popup.style.inset='auto';
   popup.style.margin='0';
   popup.style.maxWidth=Math.max(0,width-16)+'px';
-  popup.style.maxHeight=Math.max(0,anchor.top-top-16)+'px';
+  // iOS pans the layout viewport above the keyboard, so anchor-relative space is unreliable.
+  const keyboardOpen=height<innerHeight-100||visibleTop>0;
+  if(keyboardOpen){
+    popup.style.maxHeight=Math.max(0,height-16)+'px';
+    const bounds=popup.getBoundingClientRect();
+    popup.style.left=Math.max(visibleLeft+8,Math.min(anchor.left,visibleLeft+width-bounds.width-8))+'px';
+    popup.style.top=(visibleTop+8)+'px';
+    return;
+  }
+  popup.style.maxHeight=Math.max(0,anchor.top-visibleTop-16)+'px';
   const bounds=popup.getBoundingClientRect();
-  popup.style.left=Math.max(left+8,Math.min(anchor.left,left+width-bounds.width-8))+'px';
-  popup.style.top=Math.max(top+8,anchor.top-bounds.height-8)+'px';
+  popup.style.left=Math.max(visibleLeft+8,Math.min(anchor.left,visibleLeft+width-bounds.width-8))+'px';
+  popup.style.top=Math.max(visibleTop+8,anchor.top-bounds.height-8)+'px';
 }
 
 function repositionComposerPopups(){

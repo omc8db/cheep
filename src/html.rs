@@ -9,7 +9,7 @@ use syntect::{
 };
 
 use crate::{
-    db::{Emoji, Invite, Message, SearchResult, Thread, User},
+    db::{Emoji, Invite, Message, SearchResult, Thread, ThreadNotificationPreference, User},
     reactions::EmojiCatalog,
 };
 
@@ -72,8 +72,20 @@ fn header(user: &User) -> String {
         quick = quick_search(),
         picture = picture,
         name = escape_html(&user.name),
-        server_name = escape_html(&server_name)
+        server_name = escape_html(&server_name),
+        account_menu = account_menu()
     )
+}
+
+fn account_menu() -> String {
+    r#"<nav aria-label="Account">
+      <button class="theme-toggle-menu" type="button">Switch theme</button>
+      <a href="/invite/new">Invite people</a><a href="/settings">Settings</a>
+      <a href="/users">Users</a><a href="/reactions">Custom reactions</a>
+      <a href="https://github.com/omc8db/cheep">About Cheep</a>
+      <form action="/logout" method="post"><button>Log out</button></form>
+    </nav>"#
+        .to_owned()
 }
 
 pub fn render_landing() -> String {
@@ -176,27 +188,8 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
         } else {
             r#"<span class="thread-fold-spacer" aria-hidden="true"></span>"#
         };
-        active.push_str(&format!(
-            include_str!("templates/thread-row.html"),
-            if thread.id == current { "current" } else { "" },
-            if thread.unread { "unread" } else { "" },
-            if thread.muted { "muted" } else { "" },
-            depth = depth,
-            fold = fold,
-            unread = unread,
-            id = thread.id,
-            name = escape_html(&thread.name),
-            mute_title = if thread.muted {
-                "Unmute thread"
-            } else {
-                "Mute thread"
-            },
-            mute_icon = if thread.muted {
-                r#"<path d="m15 9 6 6m0-6-6 6"></path>"#
-            } else {
-                r#"<path d="M15 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"></path>"#
-            },
-            tagged = tagged
+        active.push_str(&render_thread_row(
+            thread, current, depth, &fold, &unread, tagged,
         ));
     }
     let archived_output = render_archived_fragment(
@@ -214,6 +207,95 @@ pub fn render_thread_list(threads: &[Thread], current: i64) -> String {
         archived_output = archived_output,
         current = current
     )
+}
+
+pub fn render_thread_row(
+    thread: &Thread,
+    current: i64,
+    depth: usize,
+    fold: &str,
+    unread: &str,
+    tagged: &str,
+) -> String {
+    let (next, title, icon, watching) = match thread.notification_preference {
+        ThreadNotificationPreference::Muted => (
+            "normal",
+            "Notifications muted. Switch to mention-only notifications",
+            r#"<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h14c1 0 2-1 2-2M13.7 21a2 2 0 0 1-3.4 0M4 4l16 16"></path>"#,
+            "",
+        ),
+        ThreadNotificationPreference::Watching => (
+            "muted",
+            "Watching all posts. Mute notifications",
+            r#"<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="2.5"></circle>"#,
+            r#"<svg class="thread-watching-icon" viewBox="0 0 24 24" aria-label="Watching all posts"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"></path><circle cx="12" cy="12" r="2.5"></circle></svg>"#,
+        ),
+        ThreadNotificationPreference::Normal => (
+            "watching",
+            "Mention-only notifications. Watch all posts",
+            r#"<path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM13.7 21a2 2 0 0 1-3.4 0"></path>"#,
+            "",
+        ),
+    };
+    format!(
+        include_str!("templates/thread-row.html"),
+        if thread.id == current { "current" } else { "" },
+        if thread.unread { "unread" } else { "" },
+        if thread.muted { "muted" } else { "" },
+        if thread.notification_preference == ThreadNotificationPreference::Watching {
+            "watching"
+        } else {
+            ""
+        },
+        depth = depth,
+        fold = fold,
+        unread = unread,
+        id = thread.id,
+        name = escape_html(&thread.name),
+        next_preference = next,
+        current_thread = current,
+        notification_title = title,
+        notification_icon = icon,
+        watching = watching,
+        tagged = tagged
+    )
+}
+
+pub fn render_single_thread_row(thread: &Thread, threads: &[Thread], current: i64) -> String {
+    let mut depth = 0;
+    let mut parent = thread.parent_id;
+    while let Some(id) = parent {
+        depth += 1;
+        parent = threads
+            .iter()
+            .find(|candidate| candidate.id == id)
+            .and_then(|candidate| candidate.parent_id);
+        if depth > threads.len() {
+            break;
+        }
+    }
+    let fold = if threads
+        .iter()
+        .any(|candidate| candidate.parent_id == Some(thread.id))
+    {
+        r#"<button class="thread-fold" type="button" data-folded="false" title="Fold subtree" aria-label="Fold subtree">▾</button>"#
+    } else {
+        r#"<span class="thread-fold-spacer" aria-hidden="true"></span>"#
+    };
+    let unread = if thread.unread && !thread.muted && thread.unread_count > 0 {
+        format!(
+            r#"<span class="unread-badge" aria-label="{} unread messages">{}</span>"#,
+            thread.unread_count, thread.unread_count
+        )
+    } else {
+        String::new()
+    };
+    let tagged = if thread.tagged {
+        r#"<span class="tag-pip" title="Tagged"></span>"#
+    } else {
+        ""
+    };
+    render_thread_row(thread, current, depth, fold, &unread, tagged)
 }
 
 pub fn render_archived_fragment(threads: &[Thread], next_offset: i64, has_more: bool) -> String {
@@ -526,7 +608,6 @@ fn message_html_inner(
         id = message.id,
         author_id = message.author_id.unwrap_or(0),
         new_class = if new_message { "message-new" } else { "" },
-        transition_name = format!("message-{}", message.id),
         edit = edit,
         delete = delete,
         copy = format_args!(
@@ -539,6 +620,7 @@ fn message_html_inner(
             r#"<button class="username" type="button" data-name="{name}">{name}</button>"#,
             name = escape_html(&message.author_name)
         ),
+        created_datetime = escape_html(&format!("{}Z", message.created_at.replace(' ', "T"))),
         created = escape_html(&message.created_at),
         body = markdown_to_html(&message.content, renderer),
         attachments = attachments,
@@ -690,6 +772,9 @@ pub fn render_chat_layout(
         older = older_sentinel(thread.id, oldest),
         newer = newer_sentinel(thread.id, target.and(messages.last().map(|m| m.id))),
         user_catalog = user_catalog,
+        profile_picture = avatar_html(&user.name, user.picture.as_deref(), "header-avatar"),
+        user_name = escape_html(&user.name),
+        account_menu = account_menu(),
     )
 }
 
@@ -1033,21 +1118,40 @@ mod tests {
             unread: false,
             unread_count: 0,
             muted: false,
+            notification_preference: ThreadNotificationPreference::Normal,
             tagged: false,
             archived: false,
             last_message_id: 0,
         };
         let unmuted = render_thread_list(&[thread.clone()], 1);
-        assert!(unmuted.contains(r#"aria-label="Mute thread""#));
-        assert!(unmuted.contains(r#"<path d="M15 9a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"></path>"#));
+        assert!(unmuted.contains(r#"aria-label="Mention-only notifications. Watch all posts""#));
+        assert!(unmuted.contains(r#"name="preference" value="watching""#));
         assert!(unmuted.contains(r#"aria-label="Archive thread""#));
         assert!(unmuted.contains(r#"aria-label="Rename thread""#));
         assert!(unmuted.contains(r#"aria-label="Create child thread""#));
+        assert!(unmuted.contains(r#"name="current_thread" value="1""#));
+        assert!(unmuted.contains(r#"class="thread-row current"#));
+
+        let background = render_thread_list(&[thread.clone()], 2);
+        assert!(!background.contains(r#"class="thread-row current"#));
+        assert!(background.contains(r#"name="current_thread" value="2""#));
 
         thread.muted = true;
+        thread.notification_preference = ThreadNotificationPreference::Muted;
         let muted = render_thread_list(&[thread.clone()], 1);
-        assert!(muted.contains(r#"aria-label="Unmute thread""#));
-        assert!(muted.contains(r#"<path d="m15 9 6 6m0-6-6 6"></path>"#));
+        assert!(
+            muted.contains(
+                r#"aria-label="Notifications muted. Switch to mention-only notifications""#
+            )
+        );
+        assert!(muted.contains(r#"name="preference" value="normal""#));
+        assert!(!muted.contains("line-through"));
+
+        thread.muted = false;
+        thread.notification_preference = ThreadNotificationPreference::Watching;
+        let watching = render_thread_list(&[thread.clone()], 1);
+        assert!(watching.contains(r#"class="thread-watching-icon""#));
+        assert!(watching.contains(r#"name="preference" value="muted""#));
 
         thread.archived = true;
         let archived = render_thread_list(&[thread], 1);

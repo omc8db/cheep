@@ -15,7 +15,7 @@ use std::{
     net::SocketAddr,
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -27,7 +27,10 @@ use axum::{
     routing::{delete, get, post},
 };
 use rusqlite::Connection;
-use tokio::{net::TcpListener, sync::broadcast};
+use tokio::{
+    net::TcpListener,
+    sync::{broadcast, mpsc},
+};
 
 const HTMX_JS: &str = include_str!("../static/htmx.min.js");
 const SSE_JS: &str = include_str!("../static/sse.js");
@@ -47,6 +50,7 @@ const fn asset_hash(bytes: &[u8]) -> u64 {
         hash = (hash ^ bytes[index] as u64).wrapping_mul(0x100000001b3);
         index += 1;
     }
+
     hash
 }
 
@@ -61,7 +65,8 @@ type LoginAttempts = HashMap<String, VecDeque<(Instant, u128)>>;
 
 #[derive(Clone)]
 pub struct AppState {
-    db: Arc<Mutex<Connection>>,
+    db: db::Database,
+    post_messages: mpsc::Sender<LiveMessage>,
     emoji_catalog: Arc<RwLock<Arc<reactions::EmojiCatalog>>>,
     messages: broadcast::Sender<LiveMessage>,
     thread_updates: broadcast::Sender<ThreadUpdate>,
@@ -203,15 +208,75 @@ where
     T: Send + 'static,
     F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
 {
-    let db = Arc::clone(&state.db);
-    tokio::task::spawn_blocking(move || {
-        let db = db
-            .lock()
-            .map_err(|_| AppError::internal("database lock poisoned"))?;
-        f(&db).map_err(AppError::database)
-    })
-    .await
-    .map_err(AppError::task)?
+    state.db.read(f).await.map_err(database_error)
+}
+
+pub async fn db_write<T, F>(state: &AppState, f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+{
+    state.db.write(f).await.map_err(database_error)
+}
+
+pub async fn db_search<T, F>(state: &AppState, f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+{
+    state.db.search(f).await.map_err(database_error)
+}
+
+fn database_error(error: db::DatabaseError) -> AppError {
+    eprintln!("{error}");
+    match error {
+        db::DatabaseError::Query(error) => AppError::database(error),
+        _ => AppError::internal("database unavailable"),
+    }
+}
+
+fn start_sse_batcher(messages: broadcast::Sender<LiveMessage>) -> mpsc::Sender<LiveMessage> {
+    const CAPACITY: usize = 32;
+    const MAX_LATENCY: Duration = Duration::from_millis(25);
+    let (sender, mut receiver) = mpsc::channel(CAPACITY * 2);
+    tokio::spawn(async move {
+        let mut batch: Vec<LiveMessage> = Vec::with_capacity(CAPACITY);
+        while let Some(message) = receiver.recv().await {
+            batch.push(message);
+            let deadline = tokio::time::Instant::now() + MAX_LATENCY;
+            while batch.len() < CAPACITY {
+                match tokio::time::timeout_at(deadline, receiver.recv()).await {
+                    Ok(Some(message)) => batch.push(message),
+                    _ => break,
+                }
+            }
+            let mut grouped: HashMap<(i64, String), (i64, String)> = HashMap::new();
+            for message in batch.drain(..) {
+                let group = grouped
+                    .entry((message.thread_id, message.event.clone()))
+                    .or_default();
+                group.0 = group.0.max(message.message_id);
+                group.1.push_str(&message.data);
+            }
+            for ((thread_id, event), (message_id, data)) in grouped {
+                let _ = messages.send(LiveMessage {
+                    thread_id,
+                    message_id,
+                    event,
+                    data,
+                });
+            }
+        }
+    });
+    sender
+}
+
+pub async fn queue_message_post(state: &AppState, post: db::MessagePost) -> Result<i64, AppError> {
+    state
+        .db
+        .queue_message_post(post)
+        .await
+        .map_err(database_error)
 }
 
 fn javascript(content: &'static str) -> impl IntoResponse {
@@ -323,8 +388,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let emoji_catalog = reactions::EmojiCatalog::new(db::load_emojis(&db)?)?;
     let (messages, _) = broadcast::channel(128);
     let (thread_updates, _) = broadcast::channel(128);
+    let post_messages = start_sse_batcher(messages.clone());
+    drop(db);
+    let database = db::Database::open(&db_path)?;
     let state = AppState {
-        db: Arc::new(Mutex::new(db)),
+        db: database,
+        post_messages,
         emoji_catalog: Arc::new(RwLock::new(Arc::new(emoji_catalog))),
         messages,
         thread_updates,
@@ -392,7 +461,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             "/messages/{id}/reactions/{emoji_id}",
             delete(chat::remove_reaction),
         )
-        .route("/threads/{id}/mute", post(chat::toggle_mute))
+        .route(
+            "/threads/{id}/notifications",
+            post(chat::set_notification_preference),
+        )
         .route("/threads/{id}/rename", post(chat::rename_thread))
         .route("/threads/{id}/archive", post(chat::toggle_archive))
         .route("/undo/{kind}/{id}", post(chat::undo))
@@ -591,13 +663,14 @@ mod tests {
                     'messages_thread_created_at',
                     'messages_user_created_at',
                     'threads_parent_id',
-                    'reactions_emoji_message_id'
+                    'reactions_emoji_message_id',
+                    'reactions_message_emoji_user'
                  )",
                 [],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(indexed_tables, 4);
+        assert_eq!(indexed_tables, 5);
 
         drop(db);
         let _ = std::fs::remove_file(&path);

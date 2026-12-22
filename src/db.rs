@@ -1,9 +1,178 @@
-use std::{error::Error, path::Path};
+use std::{error::Error, path::Path, time::Duration};
 
 use argon2::{Argon2, PasswordHasher};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use deadpool_sqlite::{Hook, HookError, Pool, PoolConfig, Runtime};
 use regex::RegexBuilder;
 use rusqlite::{Connection, OptionalExtension, functions::FunctionFlags, params};
+use std::sync::Arc;
+use tokio::sync::{Semaphore, mpsc, oneshot};
+
+#[derive(Clone)]
+pub struct Database {
+    read: Pool,
+    search_permits: Arc<Semaphore>,
+    write: Pool,
+    posts: mpsc::Sender<PostRequest>,
+}
+
+struct PostRequest {
+    post: MessagePost,
+    result: oneshot::Sender<Result<i64, DatabaseError>>,
+}
+
+#[derive(Debug)]
+pub enum DatabaseError {
+    Pool(String),
+    Worker(String),
+    Query(rusqlite::Error),
+    QueueClosed,
+}
+
+impl std::fmt::Display for DatabaseError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Pool(error) => write!(formatter, "database pool error: {error}"),
+            Self::Worker(error) => write!(formatter, "database worker error: {error}"),
+            Self::Query(error) => error.fmt(formatter),
+            Self::QueueClosed => formatter.write_str("database write queue stopped"),
+        }
+    }
+}
+
+impl std::error::Error for DatabaseError {}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self, Box<dyn Error>> {
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1);
+        let read_workers = workers.max(2);
+        let read = build_pool(path, read_workers)?;
+        let write = build_pool(path, 1)?;
+        let posts = start_post_batcher(write.clone());
+        Ok(Self {
+            read,
+            search_permits: Arc::new(Semaphore::new(read_workers - 1)),
+            write,
+            posts,
+        })
+    }
+
+    pub async fn read<T, F>(&self, operation: F) -> Result<T, DatabaseError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        pool_interact(&self.read, operation).await
+    }
+
+    pub async fn search<T, F>(&self, operation: F) -> Result<T, DatabaseError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        let _permit = self
+            .search_permits
+            .acquire()
+            .await
+            .map_err(|_| DatabaseError::QueueClosed)?;
+        pool_interact(&self.read, operation).await
+    }
+
+    pub async fn write<T, F>(&self, operation: F) -> Result<T, DatabaseError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        pool_interact(&self.write, operation).await
+    }
+
+    pub async fn queue_message_post(&self, post: MessagePost) -> Result<i64, DatabaseError> {
+        let (result, receiver) = oneshot::channel();
+        self.posts
+            .send(PostRequest { post, result })
+            .await
+            .map_err(|_| DatabaseError::QueueClosed)?;
+        receiver.await.map_err(|_| DatabaseError::QueueClosed)?
+    }
+}
+
+fn build_pool(path: &Path, max_size: usize) -> Result<Pool, Box<dyn Error>> {
+    let config = deadpool_sqlite::Config {
+        path: path.to_owned(),
+        pool: Some(PoolConfig::new(max_size)),
+    };
+    Ok(config
+        .builder(Runtime::Tokio1)?
+        .post_create(Hook::async_fn(|connection, _| {
+            Box::pin(async move {
+                connection
+                    .interact(|connection| configure_connection(connection))
+                    .await
+                    .map_err(|error| HookError::message(error.to_string()))?
+                    .map_err(HookError::Backend)
+            })
+        }))
+        .build()?)
+}
+
+async fn pool_interact<T, F>(pool: &Pool, operation: F) -> Result<T, DatabaseError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+{
+    let connection = pool
+        .get()
+        .await
+        .map_err(|error| DatabaseError::Pool(error.to_string()))?;
+    connection
+        .interact(|connection| operation(connection))
+        .await
+        .map_err(|error| DatabaseError::Worker(error.to_string()))?
+        .map_err(DatabaseError::Query)
+}
+
+fn start_post_batcher(write: Pool) -> mpsc::Sender<PostRequest> {
+    const CAPACITY: usize = 32;
+    const MAX_LATENCY: Duration = Duration::from_millis(25);
+    let (sender, mut receiver) = mpsc::channel(CAPACITY * 2);
+    tokio::spawn(async move {
+        let mut batch: Vec<PostRequest> = Vec::with_capacity(CAPACITY);
+        while let Some(request) = receiver.recv().await {
+            batch.push(request);
+            let deadline = tokio::time::Instant::now() + MAX_LATENCY;
+            while batch.len() < CAPACITY {
+                match tokio::time::timeout_at(deadline, receiver.recv()).await {
+                    Ok(Some(request)) => batch.push(request),
+                    _ => break,
+                }
+            }
+            let posts = batch
+                .iter()
+                .map(|request| request.post.clone())
+                .collect::<Vec<_>>();
+            let result = pool_interact(&write, move |connection| {
+                insert_messages_batch(connection, &posts)
+            })
+            .await;
+            match result {
+                Ok(ids) => {
+                    for (request, id) in batch.drain(..).zip(ids) {
+                        let _ = request.result.send(Ok(id));
+                    }
+                }
+                Err(error) => {
+                    for request in batch.drain(..) {
+                        let message = error.to_string();
+                        let _ = request.result.send(Err(DatabaseError::Worker(message)));
+                    }
+                }
+            }
+        }
+    });
+    sender
+}
 
 #[derive(Clone)]
 pub struct User {
@@ -16,6 +185,37 @@ pub struct User {
     pub role: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub enum ThreadNotificationPreference {
+    Normal = 0,
+    Muted = 1,
+    Watching = 2,
+}
+
+impl ThreadNotificationPreference {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "normal" => Some(Self::Normal),
+            "muted" => Some(Self::Muted),
+            "watching" => Some(Self::Watching),
+            _ => None,
+        }
+    }
+}
+
+impl rusqlite::types::FromSql for ThreadNotificationPreference {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let preference = <i64 as rusqlite::types::FromSql>::column_result(value)?;
+        match preference {
+            0 => Ok(Self::Normal),
+            1 => Ok(Self::Muted),
+            2 => Ok(Self::Watching),
+            _ => Err(rusqlite::types::FromSqlError::OutOfRange(preference)),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Thread {
     pub id: i64,
@@ -24,6 +224,7 @@ pub struct Thread {
     pub unread: bool,
     pub unread_count: i64,
     pub muted: bool,
+    pub notification_preference: ThreadNotificationPreference,
     pub tagged: bool,
     pub archived: bool,
     pub last_message_id: i64,
@@ -130,33 +331,7 @@ pub fn open_database(
     }
 
     let db = Connection::open(path)?;
-    db.create_scalar_function(
-        "regexp",
-        2,
-        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        |context| {
-            let pattern = context.get::<String>(0)?;
-            let text = context.get::<String>(1)?;
-            thread_local! {
-                static LAST_REGEX: std::cell::RefCell<Option<(String, regex::Regex)>> =
-                    const { std::cell::RefCell::new(None) };
-            }
-            LAST_REGEX.with(|cached| {
-                if cached
-                    .borrow()
-                    .as_ref()
-                    .is_none_or(|(stored, _)| stored != &pattern)
-                {
-                    let regex = RegexBuilder::new(&pattern)
-                        .case_insensitive(true)
-                        .build()
-                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
-                    *cached.borrow_mut() = Some((pattern, regex));
-                }
-                Ok(cached.borrow().as_ref().unwrap().1.is_match(&text))
-            })
-        },
-    )?;
+    configure_connection(&db)?;
     let is_new = !db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users')",
         [],
@@ -175,19 +350,61 @@ pub fn open_database(
             return Err("invalid bootstrap admin details".into());
         }
     }
+    db.execute_batch("BEGIN IMMEDIATE")?;
+    create_schema(&db)?;
+    run_migrations(&db)?;
+    create_indexes(&db)?;
+    db.execute_batch(
+        "INSERT OR IGNORE INTO users (id, name, username, email, password_hash, role)
+         VALUES (1, 'System', 'system', 'system@localhost', '!', 'system');
+         INSERT OR IGNORE INTO threads (id, name, parent_id)
+         VALUES (1, 'General', NULL);",
+    )?;
+    seed_standard_emojis(&db)?;
+
+    if is_new {
+        let admin = admin.expect("bootstrap admin validated");
+        let hash = Argon2::default()
+            .hash_password(admin.password.as_bytes())
+            .map_err(|_| "could not hash bootstrap password")?
+            .to_string();
+        db.execute(
+            "INSERT INTO users (name, username, email, password_hash, role)
+             VALUES (?1, ?2, ?3, ?4, 'admin')",
+            params![
+                admin.name.trim(),
+                admin
+                    .name
+                    .trim()
+                    .chars()
+                    .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
+                    .collect::<String>()
+                    .to_lowercase(),
+                admin.email.trim().to_lowercase(),
+                hash
+            ],
+        )?;
+    }
+    let has_vapid_key = db.query_row(
+        "SELECT EXISTS(
+                 SELECT 1 FROM server_settings WHERE key = 'vapid_private_key'
+             )",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if !has_vapid_key {
+        db.execute(
+            "INSERT INTO server_settings (key, value) VALUES ('vapid_private_key', ?1)",
+            [generate_vapid_private_key()?],
+        )?;
+    }
+    db.execute_batch("COMMIT")?;
+    Ok(db)
+}
+
+fn create_schema(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
-        PRAGMA busy_timeout = 5000;
-        PRAGMA wal_autocheckpoint = 1000;
-        PRAGMA journal_size_limit = 67108864;
-        PRAGMA cache_size = -4096;
-        PRAGMA mmap_size = 0;
-        PRAGMA temp_store = MEMORY;
-        PRAGMA foreign_keys = ON;
-        BEGIN IMMEDIATE;
-
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY,
             name TEXT NOT NULL,
@@ -250,10 +467,6 @@ pub fn open_database(
             PRIMARY KEY (message_id, user_id, emoji_id)
         );
 
-        CREATE INDEX IF NOT EXISTS reactions_message_id ON reactions(message_id);
-        CREATE INDEX IF NOT EXISTS reactions_emoji_message_id
-            ON reactions(emoji_id, message_id);
-
         CREATE TABLE IF NOT EXISTS last_seen (
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -262,9 +475,10 @@ pub fn open_database(
             PRIMARY KEY (user_id, thread_id)
         );
 
-        CREATE TABLE IF NOT EXISTS mutes (
+        CREATE TABLE IF NOT EXISTS thread_notification_preferences (
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+            preference INTEGER NOT NULL CHECK (preference IN (0, 1, 2)),
             PRIMARY KEY (user_id, thread_id)
         );
 
@@ -277,8 +491,58 @@ pub fn open_database(
             attachments TEXT NOT NULL DEFAULT '[]',
             deleted_at TEXT
         );
+        ",
+    )
+}
 
-        CREATE INDEX IF NOT EXISTS messages_thread_id ON messages(thread_id, id);
+fn run_migrations(db: &Connection) -> rusqlite::Result<()> {
+    migrate_last_seen(db)?;
+    migrate_thread_notification_preferences(db)?;
+    db.execute_batch(
+        "
+        DROP INDEX IF EXISTS reactions_message_id;
+        DROP INDEX IF EXISTS messages_thread_live;
+        DROP INDEX IF EXISTS messages_thread_id;
+        UPDATE users SET role = 'standard' WHERE role = 'unverified';
+        ",
+    )
+}
+
+fn migrate_last_seen(db: &Connection) -> rusqlite::Result<()> {
+    let message_id_required: bool = db.query_row(
+        "SELECT \"notnull\" FROM pragma_table_info('last_seen') WHERE name = 'message_id'",
+        [],
+        |row| row.get(0),
+    )?;
+    if message_id_required {
+        db.execute_batch(
+            "CREATE TABLE last_seen_nullable (
+                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                 thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+                 tagged INTEGER NOT NULL DEFAULT 0,
+                 PRIMARY KEY (user_id, thread_id)
+             );
+             INSERT INTO last_seen_nullable
+                 SELECT user_id, thread_id, message_id, tagged FROM last_seen;
+             DROP TABLE last_seen;
+             ALTER TABLE last_seen_nullable RENAME TO last_seen;",
+        )?;
+    }
+    Ok(())
+}
+
+fn create_indexes(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS reactions_emoji_message_id
+            ON reactions(emoji_id, message_id);
+        CREATE INDEX IF NOT EXISTS reactions_message_emoji_user
+            ON reactions(message_id, emoji_id, user_id);
+        CREATE INDEX IF NOT EXISTS push_subscriptions_user_id
+            ON push_subscriptions(user_id);
+        CREATE INDEX IF NOT EXISTS messages_thread_live_author
+            ON messages(thread_id, id, user_id) WHERE deleted_at IS NULL;
         CREATE INDEX IF NOT EXISTS messages_thread_created_at
             ON messages(thread_id, created_at, id);
         CREATE INDEX IF NOT EXISTS messages_user_created_at
@@ -288,75 +552,109 @@ pub fn open_database(
         CREATE INDEX IF NOT EXISTS threads_archived_last_message
             ON threads(archived, last_message_id);
         CREATE INDEX IF NOT EXISTS users_role_name ON users(role, name);
-
-        INSERT OR IGNORE INTO users (id, name, username, email, password_hash, role)
-        VALUES (1, 'System', 'system', 'system@localhost', '!', 'system');
-        UPDATE users SET role = 'standard' WHERE role = 'unverified';
-        INSERT OR IGNORE INTO threads (id, name, parent_id)
-        VALUES (1, 'General', NULL);
         ",
-    )?;
+    )
+}
 
-    let message_id_required: bool = db.query_row(
-        "SELECT \"notnull\" FROM pragma_table_info('last_seen') WHERE name = 'message_id'",
+fn migrate_thread_notification_preferences(db: &Connection) -> rusqlite::Result<()> {
+    let preference_type: String = db.query_row(
+        "SELECT type FROM pragma_table_info('thread_notification_preferences')
+         WHERE name = 'preference'",
         [],
         |row| row.get(0),
     )?;
-    if message_id_required {
+    if preference_type.eq_ignore_ascii_case("TEXT") {
         db.execute_batch(
-            "CREATE TABLE last_seen_nullable (
-                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
-                tagged INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (user_id, thread_id)
-            );
-            INSERT INTO last_seen_nullable SELECT user_id, thread_id, message_id, tagged FROM last_seen;
-            DROP TABLE last_seen;
-            ALTER TABLE last_seen_nullable RENAME TO last_seen;",
+            "CREATE TABLE thread_notification_preferences_integer (
+                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                 thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 preference INTEGER NOT NULL CHECK (preference IN (0, 1, 2)),
+                 PRIMARY KEY (user_id, thread_id)
+             );
+             INSERT INTO thread_notification_preferences_integer
+                 (user_id, thread_id, preference)
+             SELECT user_id, thread_id,
+                 CASE preference
+                     WHEN 'muted' THEN 1
+                     WHEN 'watching' THEN 2
+                     ELSE 0
+                 END
+             FROM thread_notification_preferences;
+             DROP TABLE thread_notification_preferences;
+             ALTER TABLE thread_notification_preferences_integer
+                 RENAME TO thread_notification_preferences;",
         )?;
     }
 
-    seed_standard_emojis(&db)?;
-
-    if is_new {
-        let admin = admin.expect("bootstrap admin validated");
-        let hash = Argon2::default()
-            .hash_password(admin.password.as_bytes())
-            .map_err(|_| "could not hash bootstrap password")?
-            .to_string();
-        db.execute(
-            "INSERT INTO users (name, username, email, password_hash, role)
-             VALUES (?1, ?2, ?3, ?4, 'admin')",
-            params![
-                admin.name.trim(),
-                admin
-                    .name
-                    .trim()
-                    .chars()
-                    .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
-                    .collect::<String>()
-                    .to_lowercase(),
-                admin.email.trim().to_lowercase(),
-                hash
-            ],
-        )?;
-    }
-    let has_vapid_key = db.query_row(
+    let has_mutes: bool = db.query_row(
         "SELECT EXISTS(
-                 SELECT 1 FROM server_settings WHERE key = 'vapid_private_key'
-             )",
+             SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mutes'
+         )",
         [],
-        |row| row.get::<_, bool>(0),
+        |row| row.get(0),
     )?;
-    if !has_vapid_key {
-        db.execute(
-            "INSERT INTO server_settings (key, value) VALUES ('vapid_private_key', ?1)",
-            [generate_vapid_private_key()?],
+    if has_mutes {
+        db.execute_batch(
+            "INSERT OR IGNORE INTO thread_notification_preferences
+                 (user_id, thread_id, preference)
+             SELECT user_id, thread_id, 1 FROM mutes;
+             DROP TABLE mutes;",
         )?;
     }
-    db.execute_batch("COMMIT")?;
-    Ok(db)
+    db.execute(
+        "DELETE FROM thread_notification_preferences WHERE preference = 0",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Applies connection-local SQLite settings. Pool connections are configured
+/// with the same limits so a recycled connection cannot silently change them.
+pub fn configure_connection(db: &Connection) -> rusqlite::Result<()> {
+    register_regexp(db)?;
+    db.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA wal_autocheckpoint = 1000;
+        PRAGMA journal_size_limit = 67108864;
+        PRAGMA cache_size = -4096;
+        PRAGMA mmap_size = 0;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA foreign_keys = ON;
+        ",
+    )
+}
+
+fn register_regexp(db: &Connection) -> rusqlite::Result<()> {
+    db.create_scalar_function(
+        "regexp",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let pattern = context.get::<String>(0)?;
+            let text = context.get::<String>(1)?;
+            thread_local! {
+                static LAST_REGEX: std::cell::RefCell<Option<(String, regex::Regex)>> =
+                    const { std::cell::RefCell::new(None) };
+            }
+            LAST_REGEX.with(|cached| {
+                if cached
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|(stored, _)| stored != &pattern)
+                {
+                    let regex = RegexBuilder::new(&pattern)
+                        .case_insensitive(true)
+                        .build()
+                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+                    *cached.borrow_mut() = Some((pattern, regex));
+                }
+                Ok(cached.borrow().as_ref().unwrap().1.is_match(&text))
+            })
+        },
+    )
 }
 
 fn generate_vapid_private_key() -> Result<String, &'static str> {
@@ -654,36 +952,55 @@ pub fn load_push_subscriptions(db: &Connection, user_ids: &[i64]) -> rusqlite::R
         .collect()
 }
 
-pub fn mentioned_user_ids(
+pub fn notification_recipient_ids(
     db: &Connection,
     content: &str,
     thread_id: i64,
     author_id: i64,
 ) -> rusqlite::Result<Vec<i64>> {
     let mut statement = db.prepare(
-        "SELECT users.id, users.username
+        "SELECT users.id, users.username,
+                COALESCE((
+                    SELECT preference
+                    FROM thread_notification_preferences
+                    WHERE user_id = users.id AND thread_id = ?1
+                ), 0)
          FROM users
          WHERE users.id != 1
            AND users.id != ?2
-           AND users.deleted_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1 FROM mutes
-             WHERE mutes.user_id = users.id AND mutes.thread_id = ?1
-           )",
+           AND users.deleted_at IS NULL",
     )?;
     let content = content.to_lowercase();
     statement
         .query_map(params![thread_id, author_id], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, ThreadNotificationPreference>(2)?,
+            ))
         })?
         .filter_map(|result| match result {
-            Ok((id, username)) if content.contains(&format!("@{}", username.to_lowercase())) => {
+            Ok((id, username, preference))
+                if preference == ThreadNotificationPreference::Watching
+                    || (preference != ThreadNotificationPreference::Muted
+                        && content.contains(&format!("@{}", username.to_lowercase()))) =>
+            {
                 Some(Ok(id))
             }
             Ok(_) => None,
             Err(error) => Some(Err(error)),
         })
         .collect()
+}
+
+#[cfg(test)]
+pub fn mentioned_user_ids(
+    db: &Connection,
+    content: &str,
+    thread_id: i64,
+    author_id: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    notification_recipient_ids(db, content, thread_id, author_id)
 }
 
 pub fn load_threads(db: &Connection, user_id: i64) -> rusqlite::Result<Vec<Thread>> {
@@ -707,14 +1024,16 @@ fn load_threads_filtered(
 ) -> rusqlite::Result<Vec<Thread>> {
     let mut statement = db.prepare(
         "SELECT threads.id, threads.name, threads.parent_id,
-                EXISTS(
-                    SELECT 1 FROM mutes
-                    WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
-                ),
-                NOT EXISTS (
-                    SELECT 1 FROM mutes
-                    WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
-                )
+                COALESCE((
+                    SELECT preference
+                    FROM thread_notification_preferences
+                    WHERE user_id = ?1 AND thread_id = threads.id
+                ), 0),
+                COALESCE((
+                    SELECT preference
+                    FROM thread_notification_preferences
+                    WHERE user_id = ?1 AND thread_id = threads.id
+                ), 0) != 1
                 AND COALESCE(threads.last_message_id, 0) >
                     COALESCE((
                         SELECT message_id FROM last_seen
@@ -757,7 +1076,9 @@ fn load_threads_filtered(
             id: row.get(0)?,
             name: row.get(1)?,
             parent_id: row.get(2)?,
-            muted: row.get(3)?,
+            notification_preference: row.get(3)?,
+            muted: row.get::<_, ThreadNotificationPreference>(3)?
+                == ThreadNotificationPreference::Muted,
             unread: row.get(4)?,
             unread_count: row.get(5)?,
             tagged: row.get(6)?,
@@ -777,10 +1098,11 @@ pub fn load_archived_threads(
 ) -> rusqlite::Result<Vec<Thread>> {
     let mut statement = db.prepare(
         "SELECT threads.id, threads.name, threads.parent_id,
-                EXISTS(
-                    SELECT 1 FROM mutes
-                    WHERE mutes.user_id = ?1 AND mutes.thread_id = threads.id
-                ),
+                COALESCE((
+                    SELECT preference
+                    FROM thread_notification_preferences
+                    WHERE user_id = ?1 AND thread_id = threads.id
+                ), 0),
                 0, 0, 0, threads.archived,
                 COALESCE(threads.last_message_id, 0)
          FROM threads
@@ -793,7 +1115,9 @@ pub fn load_archived_threads(
             id: row.get(0)?,
             name: row.get(1)?,
             parent_id: row.get(2)?,
-            muted: row.get(3)?,
+            notification_preference: row.get(3)?,
+            muted: row.get::<_, ThreadNotificationPreference>(3)?
+                == ThreadNotificationPreference::Muted,
             unread: row.get(4)?,
             unread_count: row.get(5)?,
             tagged: row.get(6)?,
@@ -838,7 +1162,7 @@ fn order_threads(threads: Vec<Thread>) -> Vec<Thread> {
 
 pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<Thread>> {
     db.query_row(
-        "SELECT id, name, parent_id, 0, 0, 0, 0, archived, COALESCE(last_message_id, 0)
+        "SELECT id, name, parent_id, 0, 0, 0, archived, COALESCE(last_message_id, 0), 0
          FROM threads WHERE id = ?1",
         [thread_id],
         |row| {
@@ -848,10 +1172,11 @@ pub fn find_thread(db: &Connection, thread_id: i64) -> rusqlite::Result<Option<T
                 parent_id: row.get(2)?,
                 unread: row.get(3)?,
                 unread_count: row.get(4)?,
-                muted: row.get(5)?,
-                tagged: row.get(6)?,
-                archived: row.get(7)?,
-                last_message_id: row.get(8)?,
+                archived: row.get(6)?,
+                last_message_id: row.get(7)?,
+                muted: false,
+                notification_preference: ThreadNotificationPreference::Normal,
+                tagged: row.get(8)?,
             })
         },
     )
@@ -1200,6 +1525,7 @@ pub fn message_thread_id(db: &Connection, message_id: i64) -> rusqlite::Result<O
     .optional()
 }
 
+#[cfg(test)]
 pub fn insert_message(
     db: &Connection,
     thread_id: i64,
@@ -1236,6 +1562,57 @@ pub fn insert_message(
         }
     }
     Ok(id)
+}
+
+#[derive(Clone, Debug)]
+pub struct MessagePost {
+    pub thread_id: i64,
+    pub user_id: i64,
+    pub content: String,
+}
+
+pub fn insert_messages_batch(db: &Connection, posts: &[MessagePost]) -> rusqlite::Result<Vec<i64>> {
+    let transaction = db.unchecked_transaction()?;
+    let mut insert = transaction
+        .prepare("INSERT INTO messages (thread_id, user_id, content) VALUES (?1, ?2, ?3)")?;
+    let mut update_thread =
+        transaction.prepare("UPDATE threads SET last_message_id = ?1 WHERE id = ?2")?;
+    let mut tagged = transaction.prepare(
+        "INSERT INTO last_seen (user_id, thread_id, message_id, tagged)
+         VALUES (?1, ?2, NULL, 1)
+         ON CONFLICT(user_id, thread_id) DO UPDATE SET tagged = 1",
+    )?;
+    let users = {
+        let mut statement = transaction.prepare(
+            "SELECT id, username FROM users
+             WHERE id != 1 AND deleted_at IS NULL",
+        )?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut ids = Vec::with_capacity(posts.len());
+    for post in posts {
+        insert.execute(params![post.thread_id, post.user_id, post.content])?;
+        let id = transaction.last_insert_rowid();
+        update_thread.execute(params![id, post.thread_id])?;
+        let content = post.content.to_lowercase();
+        for (mentioned_user_id, username) in &users {
+            if *mentioned_user_id != post.user_id
+                && content.contains(&format!("@{}", username.to_lowercase()))
+            {
+                tagged.execute(params![mentioned_user_id, post.thread_id])?;
+            }
+        }
+        ids.push(id);
+    }
+    drop(tagged);
+    drop(update_thread);
+    drop(insert);
+    transaction.commit()?;
+    Ok(ids)
 }
 
 pub fn update_message_attachments(
@@ -1384,20 +1761,26 @@ pub fn mark_all_seen(db: &Connection, user_id: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn toggle_mute(db: &Connection, user_id: i64, thread_id: i64) -> rusqlite::Result<bool> {
-    let deleted = db.execute(
-        "DELETE FROM mutes WHERE user_id = ?1 AND thread_id = ?2",
-        params![user_id, thread_id],
-    )?;
-    if deleted == 1 {
-        return Ok(false);
+pub fn set_thread_notification_preference(
+    db: &Connection,
+    user_id: i64,
+    thread_id: i64,
+    preference: ThreadNotificationPreference,
+) -> rusqlite::Result<()> {
+    if preference == ThreadNotificationPreference::Normal {
+        db.execute(
+            "DELETE FROM thread_notification_preferences WHERE user_id = ?1 AND thread_id = ?2",
+            params![user_id, thread_id],
+        )?;
+    } else {
+        db.execute(
+            "INSERT INTO thread_notification_preferences (user_id, thread_id, preference)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id, thread_id) DO UPDATE SET preference = excluded.preference",
+            params![user_id, thread_id, preference as i64],
+        )?;
     }
-
-    db.execute(
-        "INSERT INTO mutes (user_id, thread_id) VALUES (?1, ?2)",
-        params![user_id, thread_id],
-    )?;
-    Ok(true)
+    Ok(())
 }
 
 pub fn toggle_archive(db: &Connection, thread_id: i64) -> rusqlite::Result<bool> {
@@ -1773,6 +2156,63 @@ mod tests {
     }
 
     #[test]
+    fn message_batch_inserts_atomically_and_updates_each_thread() {
+        let path = std::path::PathBuf::from(format!(
+            "cheep-batch-{}-{}.sqlite3",
+            std::process::id(),
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let user = find_user_by_email(&db, "admin@example.test")
+            .unwrap()
+            .unwrap();
+        let other_thread = create_thread(&db, "Other", None).unwrap();
+        let posts = [
+            MessagePost {
+                thread_id: 1,
+                user_id: user.id,
+                content: "first".into(),
+            },
+            MessagePost {
+                thread_id: other_thread,
+                user_id: user.id,
+                content: "second".into(),
+            },
+        ];
+        let ids = insert_messages_batch(&db, &posts).unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(
+            find_thread(&db, 1).unwrap().unwrap().last_message_id,
+            ids[0]
+        );
+        assert_eq!(
+            find_thread(&db, other_thread)
+                .unwrap()
+                .unwrap()
+                .last_message_id,
+            ids[1]
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM messages WHERE id IN (?1, ?2)",
+                params![ids[0], ids[1]],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            2
+        );
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-shm"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite3-wal"));
+    }
+
+    #[test]
     fn discarding_failed_message_restores_thread_and_read_positions() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
@@ -1998,9 +2438,38 @@ mod tests {
         let mentioned =
             mentioned_user_ids(&db, "hello @wren and @admin", thread, author.id).unwrap();
         assert_eq!(mentioned, [recipient]);
-        toggle_mute(&db, recipient, thread).unwrap();
+        set_thread_notification_preference(
+            &db,
+            recipient,
+            thread,
+            ThreadNotificationPreference::Muted,
+        )
+        .unwrap();
         assert!(
             mentioned_user_ids(&db, "@wren", thread, author.id)
+                .unwrap()
+                .is_empty()
+        );
+        set_thread_notification_preference(
+            &db,
+            recipient,
+            thread,
+            ThreadNotificationPreference::Watching,
+        )
+        .unwrap();
+        assert_eq!(
+            notification_recipient_ids(&db, "ordinary post", thread, author.id).unwrap(),
+            [recipient]
+        );
+        set_thread_notification_preference(
+            &db,
+            recipient,
+            thread,
+            ThreadNotificationPreference::Normal,
+        )
+        .unwrap();
+        assert!(
+            notification_recipient_ids(&db, "ordinary post", thread, author.id)
                 .unwrap()
                 .is_empty()
         );
@@ -2012,6 +2481,114 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        drop(db);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_notification_preferences_migrate_to_integer_enum_and_drop_mutes() {
+        let path = std::env::temp_dir().join(format!(
+            "cheep-notification-migration-{}.sqlite3",
+            rand::random::<u128>()
+        ));
+        let admin = BootstrapAdmin {
+            name: "Admin".into(),
+            email: "admin@example.test".into(),
+            password: "password".into(),
+        };
+        let db = open_database(&path, Some(&admin)).unwrap();
+        let user = find_user_by_email(&db, &admin.email).unwrap().unwrap();
+        let watching_thread = create_thread(&db, "Watching", None).unwrap();
+        let muted_thread = create_thread(&db, "Muted", None).unwrap();
+        db.execute_batch(
+            "DROP TABLE thread_notification_preferences;
+             CREATE TABLE thread_notification_preferences (
+                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                 thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 preference TEXT NOT NULL
+                     CHECK (preference IN ('normal', 'muted', 'watching')),
+                 PRIMARY KEY (user_id, thread_id)
+             );
+             CREATE TABLE mutes (
+                 user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                 thread_id INTEGER NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                 PRIMARY KEY (user_id, thread_id)
+             );",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO thread_notification_preferences
+             (user_id, thread_id, preference) VALUES (?1, ?2, 'watching')",
+            params![user.id, watching_thread],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO thread_notification_preferences
+             (user_id, thread_id, preference) VALUES (?1, ?2, 'normal')",
+            params![user.id, 1],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO mutes (user_id, thread_id) VALUES (?1, ?2)",
+            params![user.id, muted_thread],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO mutes (user_id, thread_id) VALUES (?1, ?2)",
+            params![user.id, watching_thread],
+        )
+        .unwrap();
+        drop(db);
+
+        let db = open_database(&path, None).unwrap();
+        let preference_type: String = db
+            .query_row(
+                "SELECT type FROM pragma_table_info('thread_notification_preferences')
+                 WHERE name = 'preference'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(preference_type, "INTEGER");
+        assert_eq!(
+            db.query_row(
+                "SELECT preference FROM thread_notification_preferences
+                 WHERE user_id = ?1 AND thread_id = ?2",
+                params![user.id, watching_thread],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            ThreadNotificationPreference::Watching as i64
+        );
+        assert_eq!(
+            db.query_row(
+                "SELECT preference FROM thread_notification_preferences
+                 WHERE user_id = ?1 AND thread_id = ?2",
+                params![user.id, muted_thread],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap(),
+            ThreadNotificationPreference::Muted as i64
+        );
+        let normal_rows: i64 = db
+            .query_row(
+                "SELECT COUNT(*) FROM thread_notification_preferences
+                 WHERE preference = 0",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(normal_rows, 0);
+        let has_mutes: bool = db
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mutes'
+                 )",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!has_mutes);
         drop(db);
         std::fs::remove_file(path).unwrap();
     }

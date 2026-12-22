@@ -4,12 +4,14 @@
   sse-swap="replace-message-{id}"
   hx-swap="outerHTML"
   data-author-id="{author_id}"
-  style="view-transition-name:{transition_name}"
 >
   <div class="message-actions">{edit}{delete}{copy}{react}</div>
   <div class="message-avatar">{picture}</div>
   <div class="message-main">
-    <div class="author"><strong>{author}</strong><time>{created}</time></div>
+    <div class="author">
+      <strong>{author}</strong
+      ><time datetime="{created_datetime}" title="{created_datetime}">{created}</time>
+    </div>
     <button class="message-details-button" type="button">View message details</button>
     <div class="body">{body}</div>
     {attachments}
