@@ -30,6 +30,17 @@ fn picture_url(path: &str) -> String {
     }
 }
 
+/// Draws an emoji character. The regional indicator letters are drawn as blue letter tiles,
+/// because emoji fonts only style them consistently in flag pairs.
+fn emoji_char_html(unicode: &str) -> String {
+    let mut chars = unicode.chars();
+    if let (Some(c @ '\u{1F1E6}'..='\u{1F1FF}'), None) = (chars.next(), chars.next()) {
+        let letter = char::from(b'A' + (c as u32 - 0x1F1E6) as u8);
+        return format!(r#"<span class="letter-emoji" role="img" aria-label="{letter}">{letter}</span>"#);
+    }
+    escape_html(unicode)
+}
+
 fn avatar_html(name: &str, picture: Option<&str>, class: &str) -> String {
     picture
         .map(|path| {
@@ -348,7 +359,7 @@ fn markdown_to_html(markdown: &str, renderer: &MarkdownRenderer<'_>) -> String {
         let icon = emoji
             .unicode
             .as_deref()
-            .map(escape_html)
+            .map(emoji_char_html)
             .or_else(|| {
                 emoji.filename.as_deref().map(|filename| {
                     format!(
@@ -441,7 +452,7 @@ fn reaction_html(message: &Message) -> String {
             let icon = reaction
                 .unicode
                 .as_deref()
-                .map(escape_html)
+                .map(emoji_char_html)
                 .or_else(|| {
                     reaction
                         .filename
@@ -814,7 +825,7 @@ pub fn render_reactions(user: &User, emojis: &[Emoji], leaderboard: &[(Emoji, i6
             let icon = e
                 .unicode
                 .as_deref()
-                .map(escape_html)
+                .map(emoji_char_html)
                 .or_else(|| {
                     e.filename
                         .as_deref()
@@ -1023,6 +1034,16 @@ pub fn render_search_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_indicator_letters_render_as_tiles() {
+        assert_eq!(
+            emoji_char_html("\u{1F1ED}"),
+            r#"<span class="letter-emoji" role="img" aria-label="H">H</span>"#
+        );
+        assert_eq!(emoji_char_html("\u{1F1FA}\u{1F1F8}"), "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(emoji_char_html("🎉"), "🎉");
+    }
 
     #[test]
     fn thread_actions_render_accessible_icons_for_both_mute_states() {

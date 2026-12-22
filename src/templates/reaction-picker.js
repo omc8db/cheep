@@ -1,4 +1,14 @@
 
+function letterEmojiTile(unicode){
+  const code=unicode?.codePointAt(0);
+  if(!code||unicode.length!==2||code<0x1F1E6||code>0x1F1FF)return null;
+  const tile=document.createElement('span');
+  tile.className='letter-emoji';
+  tile.setAttribute('role','img');
+  tile.textContent=String.fromCharCode(65+code-0x1F1E6);
+  tile.setAttribute('aria-label',tile.textContent);
+  return tile;
+}
 let emojiCatalogPromise;
 function loadEmojiCatalog(){
   if(!emojiCatalogPromise){
@@ -30,13 +40,15 @@ function renderReactionChoices(popup,emojiCatalog,filter=''){
   options.replaceChildren();
   const term=filter.toLowerCase();
   const recent=new Set(recentReactions);
+  // A single letter or digit should surface its letter or keycap emoji first.
+  const exact=e=>Boolean(term)&&(e.name===term||(term.length===1&&(e.name==='regional_indicator_'+term||Boolean(e.unicode?.startsWith(term)))));
   const shown=emojiCatalog
     .filter(e=>e.name.toLowerCase().includes(term)||e.unicode?.includes(term))
-    .sort((a,b)=>Number(Boolean(b.filename))-Number(Boolean(a.filename))||Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
+    .sort((a,b)=>Number(exact(b))-Number(exact(a))||Number(Boolean(b.filename))-Number(Boolean(a.filename))||Number(recent.has(b.id))-Number(recent.has(a.id))||a.name.localeCompare(b.name));
   for(const emoji of shown.slice(0,100)){
     const button=document.createElement('button');
     button.type='button';button.className='reaction-choice';button.dataset.emojiId=emoji.id;
-    if(emoji.unicode){button.append(document.createTextNode(emoji.unicode+' '));}
+    if(emoji.unicode){button.append(letterEmojiTile(emoji.unicode)||document.createTextNode(emoji.unicode),document.createTextNode(' '));}
     else if(emoji.filename){
       const image=document.createElement('img');
       image.src='/uploads/reactions/'+emoji.filename;image.alt='';

@@ -672,6 +672,15 @@
     @apply bg-white;
   }
 
+  .letter-emoji {
+    @apply inline-grid size-[1.25em] shrink-0 place-items-center rounded-[0.2em] bg-[#3b88c3] align-[-0.2em] font-sans leading-none font-extrabold text-white not-italic;
+  }
+
+  .letter-emoji {
+    font-size: 1em;
+    text-indent: 0;
+  }
+
   .reaction img {
     @apply inline size-4 rounded-none object-contain;
   }
