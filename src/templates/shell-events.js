@@ -521,6 +521,24 @@ document.addEventListener('htmx:afterSettle',event=>{
   initializeArchived(layout);
   scheduleMentionDecoration();
 });
+function revealSpoiler(spoiler){
+  spoiler.classList.add('revealed');
+  ['role','tabindex','aria-label'].forEach(name=>spoiler.removeAttribute(name));
+}
+document.addEventListener('click',event=>{
+  const spoiler=event.target.closest?.('.spoiler:not(.revealed)');
+  if(!spoiler)return;
+  // Capture phase, so revealing a spoiler does not also open the message details or follow a link.
+  event.preventDefault();
+  event.stopPropagation();
+  revealSpoiler(spoiler);
+},true);
+document.addEventListener('keydown',event=>{
+  if(event.key!=='Enter'&&event.key!==' ')return;
+  if(!event.target.matches?.('.spoiler:not(.revealed)'))return;
+  event.preventDefault();
+  revealSpoiler(event.target);
+});
 document.addEventListener('click',async event=>{
   const button=event.target.closest('.copy-link');
   if(!button)return;

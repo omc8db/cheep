@@ -1,5 +1,5 @@
 use ammonia::Builder;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, TextMergeStream, html};
 use regex::{Regex, RegexBuilder};
 use std::sync::OnceLock;
 use syntect::{
@@ -269,15 +269,23 @@ impl<'a> MarkdownRenderer<'a> {
     }
 }
 
+const SPOILER_OPEN: &str = r#"<span class="spoiler" role="button" tabindex="0" aria-label="Hidden spoiler. Activate to reveal.">"#;
+
 fn markdown_to_html(markdown: &str, renderer: &MarkdownRenderer<'_>) -> String {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_SMART_PUNCTUATION;
-    let parser = Parser::new_ext(markdown, options);
+    // Merge adjacent text events so a `||` spoiler delimiter is never split across two of them.
+    let parser = TextMergeStream::new(Parser::new_ext(markdown, options));
     let mut events = Vec::new();
     let mut reaction_placeholders = Vec::new();
+    // Each `||` becomes a numbered placeholder and remembers which element it sits directly in.
+    // Delimiters only pair up inside the same element, so spoiler spans always nest cleanly.
+    let mut spoiler_delimiters = Vec::<usize>::new();
+    let mut containers = vec![0usize];
+    let mut next_container = 1usize;
     static REACTION_TOKEN: OnceLock<Regex> = OnceLock::new();
     let reaction_token = REACTION_TOKEN.get_or_init(|| {
         Regex::new(r":([A-Za-z0-9_+-]+):").expect("valid reaction shortcode regex")
@@ -305,25 +313,46 @@ fn markdown_to_html(markdown: &str, renderer: &MarkdownRenderer<'_>) -> String {
                 events.push(Event::Html(highlighted.into()));
             }
             Event::Text(text) if code_block.is_none() => {
-                let mut cursor = 0;
-                for matched in reaction_token.find_iter(&text) {
-                    let shortcode = &text[matched.start() + 1..matched.end() - 1];
-                    let Some(emoji) = renderer.emojis.find(shortcode) else {
-                        continue;
-                    };
-                    if matched.start() > cursor {
-                        events.push(Event::Text(text[cursor..matched.start()].to_owned().into()));
+                for (index, text) in text.split("||").enumerate() {
+                    if index > 0 {
+                        events.push(Event::Text(
+                            format!("CHEEPSPOILER{}TOKEN", spoiler_delimiters.len()).into(),
+                        ));
+                        spoiler_delimiters.push(*containers.last().unwrap_or(&0));
                     }
-                    let placeholder = format!("CHEEPREACTION{}TOKEN", emoji.id);
-                    events.push(Event::Text(placeholder.clone().into()));
-                    reaction_placeholders.push((placeholder, embedded_reaction_html(emoji)));
-                    cursor = matched.end();
-                }
-                if cursor < text.len() {
-                    events.push(Event::Text(text[cursor..].to_owned().into()));
+                    let mut cursor = 0;
+                    for matched in reaction_token.find_iter(text) {
+                        let shortcode = &text[matched.start() + 1..matched.end() - 1];
+                        let Some(emoji) = renderer.emojis.find(shortcode) else {
+                            continue;
+                        };
+                        if matched.start() > cursor {
+                            events
+                                .push(Event::Text(text[cursor..matched.start()].to_owned().into()));
+                        }
+                        let placeholder = format!("CHEEPREACTION{}TOKEN", emoji.id);
+                        events.push(Event::Text(placeholder.clone().into()));
+                        reaction_placeholders.push((placeholder, embedded_reaction_html(emoji)));
+                        cursor = matched.end();
+                    }
+                    if cursor < text.len() {
+                        events.push(Event::Text(text[cursor..].to_owned().into()));
+                    }
                 }
             }
-            event if code_block.is_none() => events.push(event),
+            event if code_block.is_none() => {
+                match &event {
+                    Event::Start(_) => {
+                        containers.push(next_container);
+                        next_container += 1;
+                    }
+                    Event::End(_) => {
+                        containers.pop();
+                    }
+                    _ => {}
+                }
+                events.push(event);
+            }
             _ => {}
         }
     }
@@ -337,6 +366,24 @@ fn markdown_to_html(markdown: &str, renderer: &MarkdownRenderer<'_>) -> String {
     let mut rendered = sanitizer.clean(&rendered).to_string();
     for (placeholder, html) in reaction_placeholders {
         rendered = rendered.replace(&placeholder, &html);
+    }
+    // Pair up spoiler delimiters. One left without a partner in its element stays a literal `||`.
+    let mut spoiler_html = vec!["||"; spoiler_delimiters.len()];
+    let mut open_in_container = std::collections::HashMap::new();
+    for (index, container) in spoiler_delimiters.iter().enumerate() {
+        match open_in_container.remove(container) {
+            Some(open) => {
+                spoiler_html[open] = SPOILER_OPEN;
+                spoiler_html[index] = "</span>";
+            }
+            None => {
+                open_in_container.insert(*container, index);
+            }
+        }
+    }
+    // Replace from the highest number down so `CHEEPSPOILER1TOKEN` never matches inside `…12TOKEN`.
+    for (index, html) in spoiler_html.iter().enumerate().rev() {
+        rendered = rendered.replace(&format!("CHEEPSPOILER{index}TOKEN"), html);
     }
     if let Some((regex, replacement)) = &renderer.tag {
         rendered = regex
@@ -1062,6 +1109,35 @@ mod tests {
         assert!(rendered.contains("code-highlight"));
         assert!(rendered.contains("language-rust"));
         assert!(rendered.contains("class=\"source rust\""));
+    }
+
+    #[test]
+    fn spoilers_wrap_paired_delimiters_only() {
+        let emojis = EmojiCatalog::new(Vec::new()).unwrap();
+        let renderer = MarkdownRenderer::new(&emojis, None, None);
+        let render = |markdown: &str| markdown_to_html(markdown, &renderer);
+        let open = SPOILER_OPEN;
+
+        assert_eq!(
+            render("the butler ||did it|| ok").trim(),
+            format!("<p>the butler {open}did it</span> ok</p>")
+        );
+        assert_eq!(
+            render("||a **bold** [link](https://example.test)||").matches("</span>").count(),
+            1
+        );
+        assert!(render("||a **bold** b||").contains(&format!("{open}a <strong>bold</strong> b</span>")));
+        assert!(render("**||inner||**").contains(&format!("<strong>{open}inner</span></strong>")));
+        assert_eq!(render("||one|| and ||two||").matches(open).count(), 2);
+
+        // Unpaired, mis-nested and code delimiters stay literal.
+        assert_eq!(render("a || b").trim(), "<p>a || b</p>");
+        assert_eq!(render("||a|| b || c").matches("||").count(), 1);
+        assert!(!render("**a ||b** c||").contains("spoiler"));
+        assert!(!render("||first\n\nsecond||").contains("spoiler"));
+        assert!(!render("`||code||`").contains("spoiler"));
+        assert!(!render("```\n||code||\n```").contains("spoiler"));
+        assert!(!render("a || b").contains("CHEEPSPOILER"));
     }
 
     #[test]
