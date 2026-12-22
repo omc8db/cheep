@@ -646,7 +646,6 @@ pub fn render_chat_layout(
             .collect::<Vec<_>>(),
     )
     .unwrap_or_else(|_| "[]".into());
-    let composer_picture = avatar_html(&user.name, user.picture.as_deref(), "composer-picture");
     let renderer = MarkdownRenderer::new(custom_emojis, Some(&user.username), None);
     let message_html = messages
         .iter()
@@ -691,7 +690,6 @@ pub fn render_chat_layout(
         older = older_sentinel(thread.id, oldest),
         newer = newer_sentinel(thread.id, target.and(messages.last().map(|m| m.id))),
         user_catalog = user_catalog,
-        composer_picture = composer_picture
     )
 }
 
