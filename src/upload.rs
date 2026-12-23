@@ -147,9 +147,14 @@ pub fn save_profile_picture(
     let thumbnail = image.thumbnail(256, 256).to_rgb8();
     let directory = uploads_dir.join("profiles");
     fs::create_dir_all(&directory).map_err(|_| "could not create upload directory".to_owned())?;
-    let filename = format!("{user_id}.jpg");
-    thumbnail
-        .save_with_format(directory.join(&filename), ImageFormat::Jpeg)
+    let filename = format!("{user_id}-{:032x}.jpg", rand::random::<u128>());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(directory.join(&filename))
+        .map_err(|_| "could not save profile picture".to_owned())?;
+    image::DynamicImage::ImageRgb8(thumbnail)
+        .write_to(&mut file, ImageFormat::Jpeg)
         .map_err(|_| "could not save profile picture".to_owned())?;
     Ok(format!("profiles/{filename}"))
 }
@@ -318,6 +323,10 @@ pub async fn serve(
             .map_err(|_| AppError::internal("invalid upload size"))?,
     );
     response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    response.headers_mut().insert(
         header::HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
     );
@@ -327,6 +336,140 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn authenticated_uploads_are_privately_cached() {
+        use std::{
+            collections::HashMap,
+            sync::{Arc, Mutex, RwLock},
+        };
+
+        let directory =
+            std::env::temp_dir().join(format!("cheep-cache-{}", rand::random::<u128>()));
+        fs::create_dir_all(&directory).unwrap();
+        let db_path = directory.join("test.db");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch(
+            "CREATE TABLE users (id INTEGER, name TEXT, username TEXT, password_hash TEXT,
+                picture TEXT, role TEXT, email TEXT, deleted_at TEXT);
+             CREATE TABLE sessions (id TEXT, user_id INTEGER, expires_at TEXT);
+             INSERT INTO users VALUES (1, 'User', 'user', '', NULL, 'standard', 'user@example.test', NULL);
+             INSERT INTO sessions VALUES ('test', 1, '2999-01-01');",
+        )
+        .unwrap();
+        drop(db);
+
+        let (post_messages, _) = tokio::sync::mpsc::channel(1);
+        let (messages, _) = tokio::sync::broadcast::channel(1);
+        let (thread_updates, _) = tokio::sync::broadcast::channel(1);
+        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let state = AppState {
+            db: crate::db::Database::open(&db_path).unwrap(),
+            post_messages,
+            emoji_catalog: Arc::new(RwLock::new(Arc::new(
+                crate::reactions::EmojiCatalog::new(Vec::new()).unwrap(),
+            ))),
+            messages,
+            thread_updates,
+            shutdown,
+            upload_dir: directory.clone(),
+            secure_cookies: false,
+            server_name: String::new(),
+            login_attempts: Arc::new(Mutex::new(HashMap::new())),
+            dummy_password_hash: String::new(),
+            active_threads: Arc::new(Mutex::new(HashMap::new())),
+            vapid_private_key: String::new(),
+            vapid_public_key: String::new(),
+            vapid_subject: String::new(),
+            web_push_client: sad_web_push::HyperWebPushClient::new().unwrap(),
+        };
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("cheep_session=test"),
+        );
+
+        for path in [
+            "42/photo.jpg",
+            "42/photo-preview.jpg",
+            "profiles/1.jpg",
+            "profiles/1-new.jpg",
+            "reactions/new.png",
+        ] {
+            let file = directory.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"image").unwrap();
+            let response = serve(State(state.clone()), headers.clone(), AxumPath(path.into()))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, max-age=31536000, immutable"
+            );
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+                "image"
+            );
+        }
+
+        let unauthorized = serve(
+            State(state.clone()),
+            axum::http::HeaderMap::new(),
+            AxumPath("42/photo.jpg".into()),
+        )
+        .await
+        .unwrap_err()
+        .into_response();
+        assert_eq!(unauthorized.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(!unauthorized.headers().contains_key(header::CACHE_CONTROL));
+        let missing = serve(
+            State(state.clone()),
+            headers,
+            AxumPath("missing.jpg".into()),
+        )
+        .await
+        .unwrap_err()
+        .into_response();
+        assert_eq!(missing.status(), axum::http::StatusCode::NOT_FOUND);
+        assert!(!missing.headers().contains_key(header::CACHE_CONTROL));
+        drop(state);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn profile_picture_updates_use_distinct_paths_and_preserve_older_files() {
+        let directory =
+            std::env::temp_dir().join(format!("cheep-profile-{}", rand::random::<u128>()));
+        fs::create_dir_all(directory.join("profiles")).unwrap();
+        fs::write(directory.join("profiles/42.jpg"), b"legacy").unwrap();
+
+        let image = image::RgbImage::from_pixel(2, 2, image::Rgb([20, 40, 60]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let first = save_profile_picture(&directory, 42, png.get_ref()).unwrap();
+        let first_bytes = fs::read(directory.join(&first)).unwrap();
+        let replacement = image::RgbImage::from_pixel(2, 2, image::Rgb([200, 150, 100]));
+        let mut replacement_png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(replacement)
+            .write_to(&mut replacement_png, ImageFormat::Png)
+            .unwrap();
+        let second = save_profile_picture(&directory, 42, replacement_png.get_ref()).unwrap();
+
+        assert_ne!(first, second);
+        assert_eq!(fs::read(directory.join(&first)).unwrap(), first_bytes);
+        assert!(image::open(directory.join(&second)).is_ok());
+        assert_ne!(fs::read(directory.join(&second)).unwrap(), first_bytes);
+        assert!(save_profile_picture(&directory, 42, b"invalid").is_err());
+        assert_eq!(
+            fs::read(directory.join("profiles/42.jpg")).unwrap(),
+            b"legacy"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn upload_names_are_human_readable_and_collision_safe() {

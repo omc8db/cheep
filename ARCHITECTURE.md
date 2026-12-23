@@ -10,7 +10,8 @@
 
 The server embeds HTMX, the HTMX SSE extension, CSS, and license text.
 HTML templates and frontend scripts live in `src/templates` and are embedded at build time.
-Versioned JavaScript and CSS assets are cached immutably. The authenticated emoji
+Versioned JavaScript and CSS assets are cached immutably. Authenticated uploads
+are privately cached for one year as immutable files. The authenticated emoji
 catalog is fetched on demand and privately cached with ETag revalidation, so
 custom emoji changes are reflected on the next page load.
 
@@ -87,9 +88,17 @@ locally and only reloads the full thread list for structural changes such as
 thread creation, rename, or archive state changes. This keeps per-post work from
 scaling with the number of connected SSE clients.
 
-Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`
-Profile thumbnails use `profiles/{user_id}.jpg`
-custom emoji use transparent PNG files under `reactions/`.
+## Uploads
+
+Uploads are stored under `CHEEP_UPLOADS_DIR/{message_id}/`.
+
+Profile thumbnails use `profiles/{user_id}-{random_id}.jpg`.
+
+Custom emoji use transparent PNG or original GIF files under `reactions/`.
+
+All uploads are given unique names so they can be marked immutable, which lets
+the browser cache them. This prevents re-sending profile pictures, custom reacts
+or image uploads on every page load.
 
 ## HTTP endpoints
 
