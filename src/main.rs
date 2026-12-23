@@ -29,7 +29,7 @@ use axum::{
 use rusqlite::Connection;
 use tokio::{
     net::TcpListener,
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, watch},
 };
 
 const HTMX_JS: &str = include_str!("../static/htmx.min.js");
@@ -70,6 +70,7 @@ pub struct AppState {
     emoji_catalog: Arc<RwLock<Arc<reactions::EmojiCatalog>>>,
     messages: broadcast::Sender<LiveMessage>,
     thread_updates: broadcast::Sender<ThreadUpdate>,
+    shutdown: watch::Sender<bool>,
     upload_dir: PathBuf,
     secure_cookies: bool,
     server_name: String,
@@ -350,6 +351,9 @@ async fn request_logger(request: Request, next: middleware::Next) -> Response {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
+    #[cfg(unix)]
+    let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+
     let db_path = env::var_os("CHEEP_DB_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("cheep.sqlite3"));
@@ -388,6 +392,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let emoji_catalog = reactions::EmojiCatalog::new(db::load_emojis(&db)?)?;
     let (messages, _) = broadcast::channel(128);
     let (thread_updates, _) = broadcast::channel(128);
+    let (shutdown, _) = watch::channel(false);
     let post_messages = start_sse_batcher(messages.clone());
     drop(db);
     let database = db::Database::open(&db_path)?;
@@ -397,6 +402,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         emoji_catalog: Arc::new(RwLock::new(Arc::new(emoji_catalog))),
         messages,
         thread_updates,
+        shutdown: shutdown.clone(),
         upload_dir: upload_dir.clone(),
         secure_cookies,
         server_name,
@@ -487,8 +493,37 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let address: SocketAddr = bind.parse()?;
     let listener = TcpListener::bind(address).await?;
     println!("cheep listening on http://{address}");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(
+            shutdown,
+            #[cfg(unix)]
+            terminate,
+        ))
+        .await?;
     Ok(())
+}
+
+async fn shutdown_signal(
+    shutdown: watch::Sender<bool>,
+    #[cfg(unix)] mut terminate: tokio::signal::unix::Signal,
+) {
+    #[cfg(unix)]
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => {
+            if let Err(error) = result {
+                eprintln!("failed to listen for Ctrl-C: {error}");
+            }
+        }
+        _ = terminate.recv() => {}
+    }
+
+    #[cfg(not(unix))]
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("failed to listen for Ctrl-C: {error}");
+    }
+
+    println!("shutting down");
+    shutdown.send_replace(true);
 }
 
 #[cfg(test)]

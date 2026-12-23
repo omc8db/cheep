@@ -11,7 +11,10 @@ use axum::{
 };
 use axum_extra::extract::{Multipart, multipart::MultipartError};
 use serde::Deserialize;
-use tokio_stream::{StreamExt, wrappers::BroadcastStream};
+use tokio_stream::{
+    StreamExt,
+    wrappers::{BroadcastStream, WatchStream},
+};
 
 use crate::{
     AppError, AppState, LiveMessage,
@@ -810,7 +813,14 @@ pub async fn events(
         })
         .filter_map(|event| event);
 
-    let stream = message_stream.merge(thread_stream);
+    let shutdown = WatchStream::new(state.shutdown.subscribe())
+        .filter(|shutdown| *shutdown)
+        .map(|_| None);
+    let stream = message_stream
+        .merge(thread_stream)
+        .map(Some)
+        .merge(shutdown)
+        .map_while(|event| event);
     Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
